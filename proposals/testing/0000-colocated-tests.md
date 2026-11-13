@@ -29,47 +29,7 @@ code outside a module, including your own tests, from accessing `private` and
 
 If you want to test private interfaces, colocated tests will let you do so.
 
-```swift
-// MyColocatedTestLibrary.swift
-
-struct Duplex {
-  fileprivate var address: String
-  private var residents: Int
-}
-
-let duplex = Duplex(...)
-
-// MARK: Colocated Tests
-import Testing
-
-extension Duplex {
-  @Test func `Check private resident count`() {
-    #expect(duplex.residents == 5)
-  }
-}
-
-struct DuplexTests {
-  @Test func `Check fileprivate address`() {
-    #expect(duplex.address == "123 Main Street")
-  }
-}
-```
-
 ### Terminology
-
-```swift
-let package = Package(
-    name: "swift-sandbox",
-    targets: [
-      // Status quo: library target and test target
-      .target(name: "MyLibrary"),
-      .testTarget(name: "MyLibraryTests", dependencies: ["MyLibrary"]),
-
-      // New in this proposal: colocated test target and test helper library
-      .target(name: "MyColocatedTestLibrary", colocatedTests: .colocatedTestTarget),
-      .target(name: "MyTestHelperLibrary", colocatedTests: .helperLibrary)
-    ]
-```
 
 - **Test target**: a target defined with `.testTarget` in the package manifest.
   This only contains test source code.
@@ -102,11 +62,86 @@ To deliver colocated tests for library targets, we will meet these requirements:
 - As an exception to the requirements above, test helper libraries can
   distribute test symbols.
 
-Test symbols are annotated with the testing custom availability domain which
-controls what content is built.
+TODO
 
-Test targets are unaffected, and will be able to freely import. Library targets
-which do not opt-in to colocated tests are unaffected as well.
+Test symbols are annotated with the Testing custom availability domain. In the
+package manifest, you opt-in to colocated tests or test helper library
+functionality for a library target.
+
+### Example Package
+
+This package demonstrates a library with colocated tests and a test helper
+library that supplies a helper used for tests in the library with colocated
+tests TODO whew what a mouthful.
+
+```
+// Layout
+.
+├── Package.swift
+└── Sources
+    ├── ColocatedTestTarget
+    │   └── ColocatedTestTarget.swift
+    └── TestHelperLibrary
+        └── TestHelperLibrary.swift
+```
+
+```swift
+// Package.swift
+
+let package = Package(
+    name: "swift-sandbox",
+    targets: [
+      // New in this proposal: colocated test target and test helper library
+      .target(name: "ColocatedTestTarget", testContent: .colocatedTests),
+      .target(name: "TestHelperLibrary", testContent: .testHelperLibrary)
+    ]
+)
+```
+
+```swift
+import Testing
+
+// Testing availability domain restricts test helper use to test code.
+@available(Testing)
+public func validate(address: String) {
+  if !address.starts(with: /[0-9]+/) {
+    Issue.record("Missing house number: \(address)")
+  }
+}
+```
+
+```swift
+// ColocatedTestTarget.swift
+
+import TestHelperLibrary
+import Testing
+
+struct Duplex {
+  fileprivate var address: String
+  private var residents: Int
+
+  init() {
+    address = "123 Any Street"
+    residents = 4
+  }
+}
+
+let duplex = Duplex()
+
+// MARK: Colocated Tests
+
+extension Duplex {
+  @Test func `Check private field resident count in an extension`() {
+    #expect(duplex.residents == 4)
+  }
+}
+
+struct DuplexTests {
+  @Test func `Check fileprivate field address using a test helper library`() {
+    TestHelperLibrary.validate(address: duplex.address)
+  }
+}
+```
 
 ## Detailed design
 
@@ -173,15 +208,35 @@ You can opt-in your library targets in `Package.swift` to one of the following:
   For example, a test helper library could wrap calls to the `Issue.record` API
   from Swift Testing.
 
+The test content declaration is specified by the following enum when defining a
+target in the package manifest.
+
+```swift
+/// The kind of test content that a library target can contain.
+enum TestContent {
+  /// The target does not contain any test content.
+  case none
+
+  /// The target contains runnable tests, but does not distribute any test
+  /// content.
+  case colocatedTests
+
+  /// The target contains test content intended for distribution. It should not
+  /// contain runnable tests.
+  case testHelperLibrary
+}
+
+```
+
 ```swift
 // Default: no colocated tests and cannot use Testing symbols
-.target("MyLibrary", colocatedTests: .none)
+.target("MyLibrary", testContent: .none)
 
 // Can use Testing symbols when testing. Test code isn't distributed.
-.target("MyLibrary", colocatedTests: .colocatedTestTarget)
+.target("MyLibrary", testContent: .colocatedTests)
 
 // Used by other test targets, either colocated or not. Testing domain is always enabled so that test code can be distributed.
-.target("MyLibrary", colocatedTests: .helperLibrary)
+.target("MyLibrary", testContent: .testHelperLibrary)
 ```
 
 `swift build` includes these relevant build settings:
@@ -201,21 +256,21 @@ product.
 Here's the full matrix of how build settings set the availability. The
 sections below explain each category in depth.
 
-| Target Type / Build Configuration                           | Debug       | Release     | Debug + Tests     | Release + Tests   |
-| ----------------------------------------------------------- | ----------- | ----------- | ----------------- | ----------------- |
-| `.testTarget()`                                             | not built   | not built   | ☑️ always enabled | ☑️ always enabled |
-| `.target(/* colocatedTests: .none */)`                      | ❌ disabled | ❌ disabled | ❌ disabled       | ❌ disabled       |
-| `.target(colocatedTests: .colocatedTestTarget)`             | ✅ enabled  | ❌ disabled | ✅ enabled        | ✅ enabled        |
-| Dependency: `.target(colocatedTests: .colocatedTestTarget)` | ❌ disabled | ❌ disabled | ❌ disabled       | ❌ disabled       |
-| `.target(colocatedTests: .helperLibrary)`                   | ✅ enabled  | ✅ enabled  | ✅ enabled        | ✅ enabled        |
-| Dependency: `.target(colocatedTests: .helperLibrary)`       | ✅ enabled  | ✅ enabled  | ✅ enabled        | ✅ enabled        |
+| Target Type / Build Configuration                      | Debug       | Release     | Debug + Tests     | Release + Tests   |
+| ------------------------------------------------------ | ----------- | ----------- | ----------------- | ----------------- |
+| `.testTarget()`                                        | not built   | not built   | ☑️ always enabled | ☑️ always enabled |
+| `.target(/* testContent: .none */)`                    | ❌ disabled | ❌ disabled | ❌ disabled       | ❌ disabled       |
+| `.target(testContent: .colocatedTests)`                | ✅ enabled  | ❌ disabled | ✅ enabled        | ✅ enabled        |
+| Dependency: `.target(testContent: .colocatedTests)`    | ❌ disabled | ❌ disabled | ❌ disabled       | ❌ disabled       |
+| `.target(testContent: .testHelperLibrary)`             | ✅ enabled  | ✅ enabled  | ✅ enabled        | ✅ enabled        |
+| Dependency: `.target(testContent: .testHelperLibrary)` | ✅ enabled  | ✅ enabled  | ✅ enabled        | ✅ enabled        |
 
 #### Standard library and test targets
 
-| Target Type / Build Configuration      | Debug       | Release     | Debug + Tests     | Release + Tests   |
-| -------------------------------------- | ----------- | ----------- | ----------------- | ----------------- |
-| `.testTarget()`                        | not built   | not built   | ☑️ always enabled | ☑️ always enabled |
-| `.target(/* colocatedTests: .none */)` | ❌ disabled | ❌ disabled | ❌ disabled       | ❌ disabled       |
+| Target Type / Build Configuration   | Debug       | Release     | Debug + Tests     | Release + Tests   |
+| ----------------------------------- | ----------- | ----------- | ----------------- | ----------------- |
+| `.testTarget()`                     | not built   | not built   | ☑️ always enabled | ☑️ always enabled |
+| `.target(/* testContent: .none */)` | ❌ disabled | ❌ disabled | ❌ disabled       | ❌ disabled       |
 
 Test targets remain unchanged, and will only be built if `--build-tests` is set.
 As a reminder the "always enabled" mode for the Testing domain disables any
@@ -226,10 +281,10 @@ able to include any tests.
 
 #### Colocated Test Target
 
-| Target Type / Build Configuration                           | Debug       | Release     | Debug + Tests | Release + Tests |
-| ----------------------------------------------------------- | ----------- | ----------- | ------------- | --------------- |
-| `.target(colocatedTests: .colocatedTestTarget)`             | ✅ enabled  | ❌ disabled | ✅ enabled    | ✅ enabled      |
-| Dependency: `.target(colocatedTests: .colocatedTestTarget)` | ❌ disabled | ❌ disabled | ❌ disabled   | ❌ disabled     |
+| Target Type / Build Configuration                   | Debug       | Release     | Debug + Tests | Release + Tests |
+| --------------------------------------------------- | ----------- | ----------- | ------------- | --------------- |
+| `.target(testContent: .colocatedTests)`             | ✅ enabled  | ❌ disabled | ✅ enabled    | ✅ enabled      |
+| Dependency: `.target(testContent: .colocatedTests)` | ❌ disabled | ❌ disabled | ❌ disabled   | ❌ disabled     |
 
 A colocated test target is built with the domain enabled when `--build-tests` is
 set. Crucially, the domain is also enabled for the debug configuration, which
@@ -244,10 +299,10 @@ test helper code from this dependency.
 
 #### Test Helper Libraries
 
-| Target Type / Build Configuration                     | Debug      | Release    | Debug + Tests | Release + Tests |
-| ----------------------------------------------------- | ---------- | ---------- | ------------- | --------------- |
-| `.target(colocatedTests: .helperLibrary)`             | ✅ enabled | ✅ enabled | ✅ enabled    | ✅ enabled      |
-| Dependency: `.target(colocatedTests: .helperLibrary)` | ✅ enabled | ✅ enabled | ✅ enabled    | ✅ enabled      |
+| Target Type / Build Configuration                      | Debug      | Release    | Debug + Tests | Release + Tests |
+| ------------------------------------------------------ | ---------- | ---------- | ------------- | --------------- |
+| `.target(testContent: .testHelperLibrary)`             | ✅ enabled | ✅ enabled | ✅ enabled    | ✅ enabled      |
+| Dependency: `.target(testContent: .testHelperLibrary)` | ✅ enabled | ✅ enabled | ✅ enabled    | ✅ enabled      |
 
 Test helper libraries pose a unique challenge because they wrap testing symbols
 that they want to export when used as a dependency. Therefore, these libraries
@@ -263,7 +318,7 @@ instead.
 #### New Project Template
 
 The new project template for `swift package init --type library` will include
-colocated tests as the default:
+colocated tests as the default.
 
 ```
 // Package.swift
@@ -281,40 +336,18 @@ let package = Package(
     targets: [
         .target(
             name: "SampleLibrary",
-            colocatedTests: .colocatedTestTarget
+            testContent: .colocatedTests
         ),
     ],
     swiftLanguageModes: [.v6]
 )
-
-// Directory listing, no Tests/ folder.
-.
-├── Package.swift
-└── Sources/
-    └── SampleLibrary/
-        └── SampleLibrary.swift
-
-// SampleLibrary.swift
-
-// The Swift Programming Language
-// https://docs.swift.org/swift-book
-public func hello() -> String {
-    print("Hello, world!")
-    return "Hello, world!"
-}
-
-import Testing
-
-@Test func `Check expected greeting`() {
-  #expect(hello() == "Hello, world!")
-}
 ```
 
 [build-configuration]: https://docs.swift.org/latest/documentation/packagemanagerdocs/usingbuildconfigurations/
 
 ### Sourcekit-LSP: Test Discovery and Indexing
 
-It should work
+It should work (TODO prove it)
 
 [playgrounds-proposal]: TODO fill in link
 
@@ -358,7 +391,7 @@ discover colocated tests.
 
 ## Future directions
 
-- Support additional target types
+- Support additional target types, starting with executable targets?
 
 - Prevent import Testing library for "non-test-aligned" targets
 
@@ -367,11 +400,13 @@ SomeLibrary` to make things more explicit?
 
 ## Alternatives considered
 
-**Compilation guards:** in your implementation, you could add tests surrounded
-with `#if DEBUG ... #endif` to ensure it doesn't build when. We could propose a
-testing-specific condition, like `#if TESTING` understood by the build system to
-refine this further. This solution is simple, and compilation conditions are a
-familiar concept to the Swift community.
+### Compilation guards
+
+You could add tests surrounded with `#if DEBUG ... #endif` to ensure it doesn't
+build outside of the debug configuration. We could propose a testing-specific
+condition, like `#if TESTING` understood by the build system to refine this
+further. This solution is simple, and compilation conditions familiar to the
+Swift community.
 
 However, we believe this is clunkier than the proposed approach. For starters,
 your source files would unavoidably get cluttered with more `#if` and `#endif`
@@ -381,38 +416,46 @@ outside of a guard, the compiler isn't able to guide you towards a fix. It's
 also easier to forget to wrap a test helper function and accidentally include it
 in a release build.
 
-**Enable colocated tests by default for all library targets:** after updating
-tools version in the manifest, all library targets would be considered as
-potential colocated test targets. This makes
+### Library targets enable colocated tests by default
+
+After updating tools version in the manifest, all library targets would be
+considered as potential colocated test targets. This lowers the friction of
+adopting colocated tests even further.
 
 This default necessitates extra checks in the build system to avoid building
-unnecessary test runners for library targets without any colocated tests.
-Ultimately, creating a new target is something you might not . We think we can
-still get most of the potential benefits of default enablement by updated
+unnecessary test runners for library targets without any colocated tests. On
+balance, the costs seem to outweigh the potential benefits. We think we can
+still get most of the potential benefits of default enablement by updating the
+new project templates.
 
-**Import controls for test helper libraries:** the package that imports a
-library gets to make a decision on how the targets within are built. Could
-remove the requirement to have a specific testing helper library target type,
-since you can just put the responsibility on your dependents to import you
-"correctly".
+<!-- **Import controls for test helper libraries:** the package that imports a -->
+<!-- library gets to make a decision on how the targets within are built. Could -->
+<!-- remove the requirement to have a specific testing helper library target type, -->
+<!-- since you can just put the responsibility on your dependents to import you -->
+<!-- "correctly". -->
 
-**Dead code stripping:** if test symbols aren't used in the built product, we
-can rely on dead code stripping in the compiler to automatically remove them.
-This takes advantage of an existing compiler feature to remove test symbols.
+### Dead code stripping
 
-In truth we will still rely upon this to some degree. E.g. if you have a test
-helper function with no testing symbols, the compiler can't guide you to add
-availability there. However, it should get dead code stripped when building for
-release as none of your implementation uses it.
+If test symbols aren't used in the built product, we can rely on dead code
+stripping in the compiler to automatically remove them. This takes advantage of
+an existing compiler feature to remove test symbols.
 
-Overall though this isn't enough functionality for a library. Consider if you
-use a library with a colocated test target as a dependency. If you rely just on
-dead code stripping and build your own colocated test target then you end up
-getting the dependency's tests! Basically, it doesn't allow us to exclude test
-content in certain scenarios.
+In truth we will still rely upon this to some degree. For example, if you have a
+test helper function with no testing symbols, the compiler can't guide you to
+add availability there. However, it should get dead code stripped when building
+for release if your non-test implementation never calls it.
 
-**Maintain a separate test target in the new project template:** some libraries
-may prefer to have a separate test target, e.g. for integration tests.
+We cannot rely solely on dead code stripping to achieve our project goals.
+Consider if you use a library with a colocated test target as a dependency. If
+you rely just on dead code stripping and build your own colocated test target,
+you would end up running your dependency's tests! In contrast, the
+availability-based approach gives us the ability to exclude tests from dependent
+packages.
+
+### Maintain a separate test target in the new project template
+
+Some libraries may prefer to have a separate test target, e.g. for integration
+tests.
 
 We think that colocated tests will be the main need for most libraries?
 
