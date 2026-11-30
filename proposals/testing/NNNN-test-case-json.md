@@ -5,7 +5,7 @@
 * Review Manager: TBD
 * Status: **Awaiting review**
 * Implementation: [swiftlang/swift-testing#2060](https://github.com/swiftlang/swift-testing/pull/2060)
-* Review: ([pitch](https://forums.swift.org/...))
+* Review: ([pitch](https://forums.swift.org/t/pitch-add-test-case-information-to-the-json-event-stream/91235))
 
 ## Introduction
 
