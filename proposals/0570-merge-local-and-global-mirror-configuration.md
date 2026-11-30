@@ -1,16 +1,15 @@
 # Merge local and global mirror configuration
 
-* Proposal: [SE-NNNN](NNNN-merge-local-and-global-mirror-configuration.md)
+* Proposal: [SE-0570](0570-merge-local-and-global-mirror-configuration.md)
 * Authors: [Samuel Murray](https://github.com/samuelmurray)
-* Review Manager: TBD
-* Status: **Awaiting implementation**
+* Review Manager: [Mikaela Caron](https://github.com/mikaelacaron)
+* Status: **Active Review (November 30...December 14, 2026)**
 * Implementation: [swiftlang/swift-package-manager#10826](https://github.com/swiftlang/swift-package-manager/pull/10826)
+* Review: ([pitch](https://forums.swift.org/t/pitch-merge-local-and-global-mirror-configuration/90154))
 
 ## Introduction
 
 SPM has support for both local (per-project) and global (per-user) mirror configuration. However, any global configuration is ignored when a local configuration is present. With this proposal, the configuration is instead merged, so that both local and global configuration can be used for the same project.
-
-Swift-evolution thread: [[Pitch] Merge local and global mirror configuration](https://forums.swift.org/t/pitch-merge-local-and-global-mirror-configuration/90154)
 
 ## Motivation
 
