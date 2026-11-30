@@ -5,7 +5,7 @@
 * Review Manager: [Mikaela Caron](https://github.com/mikaelacaron)
 * Status: **Active Review (November 30...December 14, 2026)**
 * Implementation: [swiftlang/swift-package-manager#10826](https://github.com/swiftlang/swift-package-manager/pull/10826)
-* Review: ([pitch](https://forums.swift.org/t/pitch-merge-local-and-global-mirror-configuration/90154))
+* Review: ([pitch](https://forums.swift.org/t/pitch-merge-local-and-global-mirror-configuration/90154)) ([review](https://forums.swift.org/t/se-0570-merge-local-and-global-mirror-configuration/91234))
 
 ## Introduction
 
