@@ -3,7 +3,7 @@
 * Proposal: [SE-0562](0562-subscript-ownership-parameters.md)
 * Authors: [Doug Gregor](https://github.com/DougGregor)
 * Review Manager: [Steve Canon](https://github.com/stephentyrone)
-* Status: **Accepted**
+* Status: **Implemented (Swift 6.5)**
 * Implementation: [swiftlang/swift#91992](https://github.com/swiftlang/swift/pull/91992)
 * Experimental Feature Flag: `SubscriptParametersWithOwnership`
 * Review: ([pitch](https://forums.swift.org/t/pitch-ownership-for-subscript-parameters/89461))([review](https://forums.swift.org/t/se-0562-ownership-for-subscript-parameters/90429))([acceptance](https://forums.swift.org/t/accepted-se-0562-ownership-for-subscript-parameters/90957))
