@@ -4,8 +4,8 @@
 * Author: [Clinton Nkwocha](https://github.com/clintonpi)
 * Review Manager: TBD
 * Status: **Awaiting review**
-* Implementation: [swiftlang/swift#NNNNN](#)
-* Review: ([pitch](#))
+* Implementation: [swiftlang/swift#94911](https://github.com/swiftlang/swift/pull/94911)
+* Review: ([pitch](https://forums.swift.org/t/pitch-equatable-and-hashable-conformances-for-the-span-family/90475))
 
 ## Summary of changes
 
