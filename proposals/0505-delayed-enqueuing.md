@@ -49,28 +49,24 @@ implementations, rather than being stuck with either just the
 
 ## Proposed solution
 
-Since there are extant custom `Executor` implementations, we can't
-easily extend `Executor` itself --- if we did so, the extension would
-have to be optional, and then there would need to be a way to discover
-that we didn't have the new methods.  It seems better to add a new
-protocol, `SchedulingExecutor`, that we can use to determine whether
-or not a given executor supports the new API surface:
+We add the new requirements to `Executor` and `Clock` themselves, with default
+implementations, so that existing executors and clocks keep working and callers
+never have to ask whether an executor can schedule.  An executor that does not
+schedule for itself gets a default that hops through the default executor (the
+timer is set on the default executor, which enqueues the job on the executor in
+question when it fires), so an executor that only wants to run jobs has to do
+nothing, and the default executor is the one that has to do the work.  (The
+default executors must therefore implement all of the requirements directly;
+that is a requirement on them, which the custom main and global executors
+proposal states.)
+
+`Executor` gains a generic method that can be used to schedule a job at a
+specific time or after a specified delay against any clock, and one for each of
+the two standard clocks, so that those, which are the ones that matter in
+practice, do not pay for a generic call:
 
 ```swift
-protocol SchedulingExecutor: Executor {
-  ...
-}
-```
-
-(The obvious alternative, adding requirements to `Executor` with defaults that
-hop through the default executor, is discussed in "Alternatives considered";
-the runtime provides that hop for an executor that doesn't schedule itself in
-any case.)
-
-This new protocol will have a method that can be used to schedule a job
-at a specific time or after a specified delay:
-
-```swift
+protocol Executor: AnyObject, Sendable {
   ...
 
   /// Schedule a job to run at a specified time.
@@ -89,14 +85,40 @@ at a specific time or after a specified delay:
   ///
   /// Returns a ``ScheduledJobToken`` that can be used to
   /// cancel the job before it runs.
+  ///
+  /// The default implementation handles the standard clocks by calling
+  /// `scheduleContinuous` or `scheduleSuspending`, and any other clock by
+  /// asking the clock, with `clock.schedule(_:at:tolerance:)`, to run a job
+  /// that enqueues `job` on this executor.
   func schedule<C: Clock>(_ job: consuming ExecutorJob,
                           at: SchedulingExecutorFireTime<C>,
                           tolerance: C.Duration?,
                           clock: C)
     -> ScheduledJobToken
 
+  /// Schedule a job against `ContinuousClock`.  The default implementation
+  /// asks the default executor to run a job that enqueues `job` on this one;
+  /// the default executor must override it.
+  func scheduleContinuous(_ job: consuming ExecutorJob,
+                          at: SchedulingExecutorFireTime<ContinuousClock>,
+                          tolerance: Duration?)
+    -> ScheduledJobToken
+
+  /// Schedule a job against `SuspendingClock`.  As for `scheduleContinuous`.
+  func scheduleSuspending(_ job: consuming ExecutorJob,
+                          at: SchedulingExecutorFireTime<SuspendingClock>,
+                          tolerance: Duration?)
+    -> ScheduledJobToken
+
   ...
+}
 ```
+
+The specialised requirements are separate, rather than having one that takes
+a clock identifier, because the standard clocks do not share an `Instant`
+type, and because an executor can then implement the ones that it cares about
+without any cast.  If a wall-clock joins the standard library it will get one
+of its own.
 
 There is also an extension method that omits `tolerance`, which is
 equivalent to passing `nil`.
@@ -148,7 +170,7 @@ absolute with equal instants; a relative time never equals an absolute one,
 because whether they describe the same moment depends on when you ask.
 
 The `schedule()` API will return a `ScheduledJobToken` that can be used to
-cancel a scheduled job:
+cancel or escalate a scheduled job:
 
 ```swift
 /// Represents a job that is scheduled for future execution.
@@ -184,9 +206,9 @@ public struct ScheduledJobToken: ~Copyable, Sendable {
   /// the timer and runs it (or enqueues it to run) now, perhaps by way of
   /// another thread, and this returns `.cancelled`.  This also returns
   /// `.cancelled` if the job has started or finished, or has already been
-  /// cancelled, in which case there is nothing to run early.  Either way the job
-  /// runs exactly once.  This does not consume the token, and may be called more
-  /// than once; only the first call can return the job.
+  /// cancelled, in which case there is nothing to run early.  Either way the
+  /// job runs exactly once.  This does not consume the token, and may be called
+  /// more than once; only the first call can return the job.
   ///
   /// The result is not to be ignored: if it has the job, nothing else will run
   /// it.
@@ -222,11 +244,12 @@ that the executor does not recognize, the executor will ask the `Clock` to
 schedule the job instead --- and the `Clock` implementation will likely do
 this by handing the job off to some other executor instance, or by holding
 the job itself.  The token therefore names a `JobCanceller`, a small
-protocol that both `SchedulingExecutor` and such a `Clock` can conform to.
+protocol that an executor that schedules for itself, and such a `Clock`, can
+conform to.
 
-Next, to _actually_ cancel the job, `JobCanceller` (which
-`SchedulingExecutor` refines) exposes the following API, which borrows the
-`ScheduledJobToken`, and which returns a `JobCancellationResult`:
+Next, to _actually_ cancel the job, `JobCanceller` exposes the following API,
+which borrows the `ScheduledJobToken`, and which returns a
+`JobCancellationResult`:
 
 ```swift
 enum JobCancellationResult: ~Copyable {
@@ -293,10 +316,6 @@ protocol JobCanceller: AnyObject, Sendable {
   func escalate(jobWithToken: borrowing ScheduledJobToken,
                 to newPriority: JobPriority)
 }
-
-protocol SchedulingExecutor: Executor, JobCanceller {
-  ...
-}
 ```
 
 `JobCanceller` is class-bound.  `Executor` already is, so this changes nothing
@@ -316,15 +335,15 @@ runtime runs cancellation handlers synchronously, on whichever thread called
 task can't get past that lock (to remove its cancellation handler when it is
 resumed, for example) until `cancel` returns.  So an executor that runs the
 cancelled job must enqueue it, not run it, since an arbitrary job can do
-anything, including running a task, which needs the status record lock.
-Giving the job back runs nothing, which is part of the attraction of it: the
-runtime knows that the job it scheduled only resumes a continuation, and runs
-it itself.  And `cancel` must not wait for
-anything that another thread can hold while it runs a job.  The case to worry
-about is an executor that holds a single lock while it runs jobs, such as an
-event loop that runs them under its lock: if the resumed task runs inline on
-that thread and needs the status record lock, which `cancel` holds, while
-`cancel` is waiting for the loop's lock, nothing can proceed.
+anything, including running a task, which needs the status record lock.  Giving
+the job back runs nothing, which is part of the attraction of it: the runtime
+knows that the job it scheduled only resumes a continuation, and runs it itself.
+And `cancel` must not wait for anything that another thread can hold while it
+runs a job.  The case to worry about is an executor that holds a single lock
+while it runs jobs, such as an event loop that runs them under its lock: if the
+resumed task runs inline on that thread and needs the status record lock, which
+`cancel` holds, while `cancel` is waiting for the loop's lock, nothing can
+proceed.
 
 For an implementer, that means one of the following.
 
@@ -381,9 +400,10 @@ When a timer fires at the same time as a cancellation, exactly one of them may
 run the job.  For a job that the runtime scheduled itself, which is to say a
 continuation given to `schedule(_:at:tolerance:clock:)` (as `Task.sleep()`
 does), the runtime already has to decide whether the job resumes the
-continuation normally or by throwing, so it also decides which of the timer
-and `cancel` gets the job.  `ExecutorJob` provides (and `UnownedJob` has a `borrowing`
-version that returns a `Bool`, for executors that keep jobs as `UnownedJob`s)
+continuation normally or by throwing, so it also decides which of the timer and
+`cancel` gets the job.  `ExecutorJob` provides (and `UnownedJob` has a
+`borrowing` version that returns a `Bool`, for executors that keep jobs as
+`UnownedJob`s)
 
 ```swift
 extension ExecutorJob {
@@ -413,18 +433,18 @@ an inbox) needs no atomic of its own to decide between them, and can put the
 address of the job in the token.  This is what lets such an executor schedule
 a `Task.sleep()` without allocating anything of its own to track cancellation.
 
-A token is not usually proof against being used after its job has gone: it
-must do nothing, and match no other job, whenever it is used.  A token that is
-only the address of a job cannot do that, since the memory of a job that has
-gone is reused, and looking at it to find out whether it has gone is looking at
-memory that may be free.  So for a job that the runtime scheduled itself, the
-contract is different, and the runtime keeps it: it calls `cancel` for such a
-job at most once, and only while the job has not run.  The job is there when
-`cancel` is called, and `cancel` may look at it and identify it by its address.
-The token for such a job is held by the runtime, in an internal
-`ScheduledContinuation`, which is only cancelled by an internal `wait(for:)`
-on the continuation's waiter, and that asks the continuation first (the claim that decides between the timer and a
-cancellation) and does not call `cancel` for a job that has run.
+A token is not usually proof against being used after its job has gone: it must
+do nothing, and match no other job, whenever it is used.  A token that is only
+the address of a job cannot do that, since the memory of a job that has gone is
+reused, and looking at it to find out whether it has gone is looking at memory
+that may be free.  So for a job that the runtime scheduled itself, the contract
+is different, and the runtime keeps it: it calls `cancel` for such a job at most
+once, and only while the job has not run.  The job is there when `cancel` is
+called, and `cancel` may look at it and identify it by its address.  The token
+for such a job is held by the runtime, in an internal `ScheduledContinuation`,
+which is only cancelled by an internal `wait(for:)` on the continuation's
+waiter, and that asks the continuation first (the claim that decides between the
+timer and a cancellation) and does not call `cancel` for a job that has run.
 
 What this asks of a scheduler, or a clock, that is given such a job to schedule
 is to hand back the token, and not to keep it, copy what is in it, or use it to
@@ -493,7 +513,7 @@ the scheduled continuation is its own.
 
 A continuation scheduled this way is only for one whose result is `Void`,
 since a job has no way to supply a value.  Because it is scheduled as a job,
-this works with every `SchedulingExecutor` and every `Clock`, and an executor
+this works with every `Executor` and every `Clock`, and an executor
 needs nothing special to support it.
 
 `Task.sleep()` uses this: if the task is cancelled while it is
@@ -504,16 +524,30 @@ lingering until its deadline.  If the timer has already fired, the task
 resumes normally.  A task that is already cancelled when it calls
 `Task.sleep()` throws immediately without scheduling anything.
 
-`Task.sleep()` chooses where to schedule its timer by looking for a
-`SchedulingExecutor`, in this order: the executor the task is currently
-running on (if it is a `SchedulingExecutor`), then the task's preferred task
-executor, then the current task executor, and finally the default
-executor. (An executor is skipped for a standard clock if it says that it
-doesn't schedule against that clock itself; see below.) If none of them is a
-`SchedulingExecutor` it falls back to the runtime's global enqueue functions,
-which cannot cancel a timer: the timer stays queued until it fires, but
-cancelling the task still wakes it at once, because the task is resumed by
-the cancellation handler and the timer's later firing is ignored.
+`Task.sleep(until:clock:)` calls `clock.sleep(until:tolerance:)`, and it is
+that, and the clock's low-level `schedule` below, that decide where the timer
+goes.  For the standard clocks, `sleep` makes the job that resumes the task and
+gives it to the executor that the task is running on (the active serial executor
+if there is one, otherwise the task's executor preference, otherwise the default
+executor) with `scheduleContinuous` or `scheduleSuspending`; for any other clock
+that uses the default `sleep`, it calls `schedule(_:at:tolerance:clock:)`
+instead.  An executor that schedules for itself handles the clock, and a job
+that has been scheduled this way resumes the task when its timer fires.  An
+executor that doesn't (which is to say, one that has kept the default) gets a
+job on the default executor that enqueues the original on it when the time
+comes, so there is at most one hop, and an executor that wants its own timers
+for a clock recognises that clock in its `schedule`.  An unknown clock has the
+executor's default ask the clock, with `clock.schedule(_:at:tolerance:)`, to run
+a job that enqueues the original job on the executor, which is a hop that the
+clock chooses how to make.  There is no longer a chain of executors to try: the
+executor that the task is on is asked first, and the default executor is where
+anything that it can't do goes.
+
+If the default executor is a C executor that provides only
+`swift_task_enqueueGlobalWithDeadlineImpl()` (see below), the runtime's global
+enqueue functions are used, which cannot cancel a timer: it stays queued until
+it fires, but cancelling the task still wakes it at once, because the task is
+resumed by the cancellation handler and the timer's later firing is ignored.
 
 A sleep that is already due is the one case in which a cancelled
 `Task.sleep()` does not need an executor to do anything.  The Dispatch
@@ -613,14 +647,15 @@ executor that did not schedule it (a clock that hops through a trampoline does
 that with the job that it was given); that executor has no claim on the storage,
 which belongs to whoever was asked to schedule the job.
 
-### Scheduling clocks
+### Clocks
 
-An executor only knows how to schedule work against the clocks that it
-recognises.  To let the same machinery work with any `Clock`, a clock that can
-schedule work itself adopts a new protocol, `SchedulingClock`:
+`Clock` gains a low-level requirement, parallel to the one on `Executor`, and
+its high-level `sleep` gets a default that is built on the executor's:
 
 ```swift
-protocol SchedulingClock<Duration>: Clock<Duration> {
+protocol Clock<Duration>: Sendable {
+  ...
+
   /// Run the given job on an unspecified executor at some point
   /// after the fire time.
   ///
@@ -632,187 +667,102 @@ protocol SchedulingClock<Duration>: Clock<Duration> {
   ///
   /// Returns a ``ScheduledJobToken`` that can be used to
   /// cancel the job before it runs.
+  ///
+  /// The default implementation creates a task that calls `sleep(until:)` and
+  /// then runs the job.  It exists for compatibility, and a clock should
+  /// implement this, or `sleep`, itself: it is used by `Executor`'s default
+  /// implementation for a clock that it doesn't recognise, and so by anything
+  /// that schedules a job (such as a deadline) against a clock.
   func schedule(_ job: consuming ExecutorJob,
                 at: SchedulingExecutorFireTime<Self>, tolerance: Duration?)
     -> ScheduledJobToken
 
-  /// Run the given job on the specified executor at some point after the
-  /// fire time.
-  ///
-  /// The default implementation uses the first `schedule` method to trigger a
-  /// job that does `executor.enqueue(job)`.  If a particular clock knows that
-  /// the executor it has been asked to use is the same one that it will run
-  /// jobs on, it can short-circuit this behaviour and directly use that
-  /// method with the original job.
-  ///
-  /// Parameters:
-  ///
-  /// - job:         The job we wish to run
-  /// - on executor: The executor on which we would like it to run.
-  /// - at:          The time at which we would like it to run.
-  /// - tolerance:   The ideal maximum delay we are willing to tolerate.
-  ///
-  /// Returns a ``ScheduledJobToken`` that can be used to
-  /// cancel the job before it runs.
-  func schedule(_ job: consuming ExecutorJob,
-                on executor: some Executor,
-                at: SchedulingExecutorFireTime<Self>, tolerance: Duration?)
-    -> ScheduledJobToken
+  /// Suspend until the instant, as before, now with a default implementation
+  /// built on the executor's `schedule` for the executor that the task is
+  /// running on.
+  func sleep(until: Instant, tolerance: Duration?) async throws
 }
 ```
 
-`ContinuousClock` and `SuspendingClock` conform.  A clock that conforms and
-does not implement `schedule(_:on:at:tolerance:)` gets a default
-implementation, in terms of the first method: it schedules a trampoline job
-on the clock, which enqueues the original job on the executor when it runs.
-The clock's token for the trampoline serves as the token for the original
-job, since cancelling the trampoline runs it early, which enqueues the
-original job on its executor early, just as cancelling the original job
-should.  Where the executor can itself schedule against the clock, as with
-the built-in clocks, `schedule(_:on:at:tolerance:)` simply asks the executor
-to schedule the job, and no trampoline is needed.
+`ContinuousClock` and `SuspendingClock` implement both: `sleep` hands the
+resuming job to the task's executor with `scheduleContinuous` or
+`scheduleSuspending`, and `schedule` hands the job to the *default* executor
+with the same requirement, which the default executor is required to implement
+directly.  A clock must implement `sleep` or `schedule` (the defaults call one
+another, so a clock that implements neither never finishes).  We expect a
+clock that wraps a platform notification system to implement `schedule`, and
+`sleep` to follow from it, and an existing clock to keep its `sleep`, so that
+the default `schedule` is for compatibility, and for operations such as
+deadlines that need to schedule a job against a clock that has no better way (it
+costs about what it does today).  A clock that implements `sleep` by calling the
+executor's `schedule` must also implement `schedule` in a way that doesn't lead
+back to that executor: it should schedule against one of the standard clocks, or
+keep the work itself and enqueue the job when the time arrives, since an
+executor that does not recognise the clock will call the clock's `schedule`, and
+if that calls the executor's for the same clock, that never ends.
 
-A conforming clock also gets a default `sleep(until:tolerance:)` built on
-`schedule(_:at:tolerance:)`, so a clock that implements that (and a way to
-cancel) works with `Task.sleep()`, and cancelling the sleeping task fires the
-timer at once.
+A clock that keeps jobs itself (one over a hardware timer, say) conforms to
+`JobCanceller` as well (so it must be a class), and names itself in the tokens
+it returns; one that forwards to an executor returns the executor's token.
 
-`SchedulingClock` does not itself refine `JobCanceller`.  A clock that
-forwards to an executor simply returns the executor's token.  One that holds
-a job itself conforms to `JobCanceller` as well (so it must be a class) and
-names itself in the tokens it returns.
-
-Executors that do not specifically recognise a particular clock may choose
-instead to have their `schedule(..., clock:)` methods call the clock's
-`schedule(_:on:at:tolerance:)` method if it is a `SchedulingClock`; this
-allows the clock to make an appropriate decision as to how to proceed.  A
-clock that is not a `SchedulingClock` cannot be scheduled this way, and an
-executor has to decide what to do about it (the executors in the standard
-library stop the program).
-
-A clock should implement `schedule(_:at:tolerance:)` by arranging to run the
-job on some executor at the fire time.  It must not do that by asking an
-executor to schedule the job against the clock itself unless it knows that
-the executor in question will not simply hand the job straight back; it
-should either schedule against one of the two standard clocks, or keep the
-work itself and enqueue it when the time arrives.
-
-Whether `Clock` itself should have these requirements is discussed in
-"Alternatives considered".
+Creating the job that resumes a task is not something that a clock outside the
+standard library can do at present, since it depends on runtime support that is
+not public.  A custom clock that needs the executor to wait for it can take the
+approach that it takes today, and implement `sleep` against whatever it waits
+on, or can define a protocol that its executors conform to, and check for it
+in its own `sleep`; giving clocks a way to create a job that resumes a task is
+left to a later proposal, and a clock written in C can use the runtime's job
+functions meanwhile.
 
 ### Executors and the standard clocks
 
-Every executor that schedules work has to be asked to do so against some clock,
-and the standard clocks, `ContinuousClock` and `SuspendingClock`, are the ones
-that matter most.  Rather than require every `SchedulingExecutor` to implement
-scheduling against both, an executor says which it handles itself:
+The standard clocks, `ContinuousClock` and `SuspendingClock`, are the ones that
+matter most, since nearly every use of `Task.sleep()` is against one of them,
+and an executor can only wait on what its platform can wait on.  So they have
+requirements of their own (`scheduleContinuous` and `scheduleSuspending`),
+which an executor implements if it has timers of its own and otherwise leaves
+at their defaults, which hop through the default executor.  An executor that
+handles another clock as well does so in `schedule<C: Clock>`, by checking for
+the clock that it knows; the default `schedule<C>` does this for the standard
+clocks, and compares the type of the clock to those of the standard clocks,
+which is cheap (a comparison of metadata pointers), instead of casting.
 
-```swift
-protocol SchedulingExecutor: Executor {
-  ...
-  /// Whether this executor schedules jobs against the given standard clock
-  /// itself.  There is no default.
-  func supportsScheduling(on clock: SystemClockID) -> Bool
-}
-```
-
-If an executor returns `true` for a clock, it must handle
-`schedule(_:at:tolerance:clock:)` for that clock.  If it returns `false`, the
-runtime never asks it to: the timer is handled by the default executor.  For
-`schedule(_:on:at:tolerance:)` on a standard clock, the default executor
-schedules a trampoline job, which then gives the original job to the executor
-to run when the time comes; for `Task.sleep()`, the job that resumes the task
-runs on the default executor, and the task then hops back to its own
-executor.  An executor that only cares about running jobs therefore has to do
-nothing about the standard clocks, and cannot cause the clocks and executor
-to hand work back and forth indefinitely.
-
-There is deliberately no default for `supportsScheduling(on:)`.  Since
-`SchedulingExecutor` is new, requiring an answer costs nothing, whereas a
-default of `false` would silently stop an executor that does implement the
-standard clocks (an event loop that wants its timers on its own loop, say)
-from ever being given one.  If an executor that returns `false` is asked to
-schedule against that clock anyway, by code that calls
-`schedule(_:at:tolerance:clock:)` directly, it should forward to the clock,
-if it is a `SchedulingClock`, by calling `schedule(_:on:at:tolerance:)`,
-which is safe because the standard clocks never ask an executor that has said
-it doesn't schedule against them; and otherwise stop the program, since it
-has been asked to do something that it said it could not.
-
-The question is asked only about the two standard clocks.  Any other clock
-goes through the `SchedulingClock` forwarding described above, where the
-executor decides, inside `schedule`, whether to forward to the clock, so
-there is nothing to declare in advance for them.  The default executor itself
-must support both clocks (or provide
-`swift_task_enqueueGlobalWithDeadlineImpl`, below), since everything else
-relies on it.  The executors in the standard library return `true` for both.
-
-An executor written in C against the `ExecutorImpl.h` interface does not
-conform to `SchedulingExecutor` at all.  It provides
+Only the default executors have to implement the requirements for the standard
+clocks, since everything that is not handled elsewhere ends up on them, and
+their defaults would otherwise hop to themselves.  A default executor that is
+written in Swift implements all three requirements; one that is written in C
+against the `ExecutorImpl.h` interface provides
 `swift_task_enqueueGlobalWithDeadlineImpl()`, which takes a clock identifier
 and so handles both standard clocks by construction.  When the default
-executor is one of these (that is, there is no default `SchedulingExecutor`),
-`Task.sleep()` and the standard clocks schedule through the runtime's global
-enqueue function and so reach it.  That interface has no way to cancel, so a
-timer scheduled this way stays queued until it fires; a sleeping task is
-still woken at once when it is cancelled.  Such an executor doesn't hear about a task's escalation, since the global
-enqueue functions return no token.
+executor is one of these, `Task.sleep()` and the standard clocks schedule
+through the runtime's global enqueue function and so reach it.  That interface
+has no way to cancel, so a timer scheduled this way stays queued until it fires;
+a sleeping task is still woken at once when it is cancelled.  Such an executor
+doesn't hear about a task's escalation, since the global enqueue functions
+return no token.
 
-### Optimization: `asSchedulingExecutor`
-
-Using a cast to check that an executor conforms to
-`SchedulingExecutor` is potentially expensive, so we will additionally
-provide a new method on `Executor`:
-
-```swift
-protocol Executor {
-  ...
-  /// Return this executable as a SchedulingExecutor, or nil if that is
-  /// unsupported.
-  ///
-  /// Executors can implement this method explicitly to avoid the use of
-  /// a potentially expensive runtime cast.
-  var asSchedulingExecutor: (any SchedulingExecutor)? { get }
-  ...
-}
-```
-
-along with a default implementation that does the expensive cast.  The
-idea here is that a concrete `Executor` implementation can provide its
-own implementation of `asSchedulingExecutor`, e.g.
-
-```swift
-class MyExecutor: SchedulingExecutor {
-  ...
-  var asSchedulingExecutor: (any SchedulingExecutor)? {
-    self
-  }
-  ...
-}
-```
-
-which the compiler can optimize since it can see statically at compile time
-that `MyExecutor` implements `SchedulingExecutor` and doesn't have to do an
-expensive runtime search through the protocol conformance tables.
-
-A new requirement on a public protocol cannot be hidden as SPI, so the initial
-implementation has `asSchedulingExecutor` as an internal member added in an
-extension of `Executor`, which does the cast and cannot be overridden.  If
-this proposal is accepted it becomes a requirement of `Executor`, with the
-extension supplying the default.
+The default `schedule<C>` for a clock that it does not recognise calls
+`clock.schedule(_:at:tolerance:)` with a job that enqueues the original job on
+the executor, and returns the clock's token, which the clock is responsible for
+making cancel the trampoline (cancelling it runs it early, which enqueues the
+original early, just as cancelling the original should).  A job that has been
+through a clock in this way has, in effect, been through one more hop.
 
 ### Staging in the implementation
 
 Everything that this proposal adds as API is SPI in the current
 implementation (under `ExperimentalScheduling`), and will become API if the
-proposal is approved.  That includes `SchedulingExecutor`, `JobCanceller`,
-`ScheduledJobToken`, `JobCancellationResult`, `SchedulingExecutorFireTime`,
-`SchedulingClock`, and
-`claimForTimer()` and `withUnsafeScheduledPrivateData(body:)` on
-`ExecutorJob` and `UnownedJob`. In addition, one piece is
-staged differently from how it is described here, for the reason given where
-it is described: `asSchedulingExecutor` is an internal member, not an
-`Executor` requirement.
+proposal is approved.  That includes `JobCanceller`, `ScheduledJobToken`,
+`JobCancellationResult`, `SchedulingExecutorFireTime`, and `claimForTimer()`
+and `withUnsafeScheduledPrivateData(body:)` on `ExecutorJob` and `UnownedJob`.
+The requirements on `Executor` and `Clock` are staged differently from how they
+are described here, because a requirement of a public protocol can't be added as
+SPI, and one that has a default can't be hidden: they are requirements of two
+new SPI protocols, `SchedulingExecutor` and `SchedulingClock`, that refine
+`Executor` and `Clock`, with the defaults in extensions, and the runtime finds
+them with a cast (which an internal `Executor` member avoids for an executor
+that says what it is).  If the proposal is accepted the requirements move to
+`Executor` and `Clock`, the two protocols go, and the cast goes with them.
 
 ### Embedded Swift
 
@@ -820,18 +770,19 @@ There is no delayed enqueuing on Embedded Swift (or with the task-to-thread
 concurrency model) at present.  Embedded Swift does not allow a generic method
 of a protocol to be called through an existential, which is how the runtime
 has to call the `schedule` requirement, so that requirement and the
-`Clock`-based APIs cannot be supported there, and `SchedulingExecutor` is
-declared, with no requirements, only so that source that mentions it still
-compiles; `JobCanceller`, `ScheduledJobToken`, `SchedulingExecutorFireTime`,
-and `SchedulingClock` do not exist, and nor do
-`claimForTimer()` and
-`withUnsafeScheduledPrivateData(body:)` on `ExecutorJob` and `UnownedJob`.
+`Clock`-based APIs cannot be supported there, and the new requirements of
+`Executor` are not present; `JobCanceller`, `ScheduledJobToken`,
+`SchedulingExecutorFireTime`, and the requirements on `Clock` do not exist,
+and nor do `claimForTimer()` and `withUnsafeScheduledPrivateData(body:)` on
+`ExecutorJob` and `UnownedJob`.
 
 ## Source compatibility
 
-There should be no source compatibility concerns, as this proposal is purely
-additive from a source code perspective---the requirements are imposed only
-on executors that adopt `SchedulingExecutor`, which is new.
+There should be no source compatibility concerns.  The requirements added to
+`Executor` and `Clock` have default implementations, so existing conformances
+keep working, with the same behaviour as before: an executor that does not
+schedule for itself hops through the default executor, and a clock that
+implements only `sleep` keeps it.
 
 ## ABI compatibility
 
@@ -839,10 +790,10 @@ On Darwin we have a number of functions in the runtime that form part of the
 ABI and we will need those to continue to function as expected.
 
 The `SchedulingExecutor` SPI that shipped in Swift 6.3, with separate
-`enqueue(after:)` and `enqueue(at:)` requirements, is replaced by the API
-described here, so its symbols (and those of the default implementations) are
-removed.  It was SPI, so should not have been used outside of the Concurrency
-implementation itself.
+`enqueue(after:)` and `enqueue(at:)` requirements, is replaced by the
+requirements described here, so its symbols (and those of the default
+implementations) are removed.  It was SPI, so should not have been used outside
+of the Concurrency implementation itself.
 
 Jobs that are not tasks now reach the runtime's deadline entry points,
 `swift_task_enqueueGlobalWithDeadline` and its hook and `Impl` function. When
@@ -859,16 +810,16 @@ calls `swift_job_alloc` in its deadline implementation has to cope with
 `NULL` (by allocating the memory some other way), which it did not have to
 for jobs that were tasks.
 
-A split continuation now begins with a job header and has a job kind of its
-own, in the range of kinds that are private to the implementation, but that
-does not change any existing layout or kind.  If the continuation has no
-result, its allocation also has eight more words after its context, for the
-scheduler (see "Storage for the scheduler"); nothing outside the runtime looks
-past the job header and the resume context, whose offset does not change, and
-the size of the job header itself, which libdispatch, the compiler and the
-debugger depend on, does not change either.  The runtime gains two entry points, `swift_job_claimForTimer`
-and `swift_job_getScheduledPrivateData`, which the Swift API described above
-uses.
+A split continuation now begins with a job header and has a job kind of its own,
+in the range of kinds that are private to the implementation, but that does not
+change any existing layout or kind.  If the continuation has no result, its
+allocation also has eight more words after its context, for the scheduler (see
+"Storage for the scheduler"); nothing outside the runtime looks past the job
+header and the resume context, whose offset does not change, and the size of the
+job header itself, which libdispatch, the compiler and the debugger depend on,
+does not change either.  The runtime gains two entry points,
+`swift_job_claimForTimer` and `swift_job_getScheduledPrivateData`, which the
+Swift API described above uses.
 
 ## Implications on adoption
 
@@ -910,11 +861,13 @@ only for a job that was not given the storage.
 
 ### High-level customisation points
 
-Executors may in future be able to override operations such as `sleep` or
-`withDeadline` outright, for the sake of an executor that can do better than
-the generic implementation that is built on `schedule` and `cancel`.  The
-low-level requirements here do not stand in the way of that: the generic
-implementations are the default and an override is a specialisation.
+`Clock.sleep` is already a high-level operation that a clock can override, and
+it has a default that is built on the low-level requirements.  Executors may in
+future be able to override operations such as `sleep` or `withDeadline` outright
+as well, for the sake of an executor that can do better than the generic
+implementation.  The low-level requirements here do not stand in the way of
+that: the generic implementations are the default and an override is a
+specialisation.
 
 ### Resuming inline
 
@@ -931,21 +884,18 @@ that it is on the timer path.
 
 ### Embedded Swift
 
-`ContinuousClock` and `SuspendingClock` are not available on Embedded Swift,
-and what a platform has is whatever its hardware provides, so the executor side
-of this proposal, which is organised around the standard clocks, does not fit,
-and is not intended to.  The clock side does: a clock that schedules work itself
-(`SchedulingClock`) needs no help from the executor but `enqueue`, and a clock
-over a platform's hardware timer, with the job held by the clock and enqueued
-by the timer's interrupt, is exactly the case that the design has for a clock
-that keeps jobs itself.  Nothing in that needs a generic method to be called
-through an existential, which is what Embedded Swift rejects: the requirement
-of `SchedulingClock` that takes a job mentions only `Self`, and the token's
-`any JobCanceller` is a class-bound existential.  The `on executor:` requirement
-of `SchedulingClock` is generic over the executor and would have to take `any
-Executor` there, or be an extension method, and `Task.sleep()` would have to
-choose the scheduling clock by an overload instead of the cast that it uses
-elsewhere.  Making these available on Embedded Swift is future work.
+`ContinuousClock` and `SuspendingClock` are not available on Embedded Swift, and
+what a platform has is whatever its hardware provides, so the executor side of
+this proposal, which is organised around the standard clocks, does not fit, and
+is not intended to.  The clock side does: a clock that schedules work itself
+(one that implements `schedule`) needs no help from the executor but `enqueue`,
+and a clock over a platform's hardware timer, with the job held by the clock and
+enqueued by the timer's interrupt, is exactly the case that the design has for a
+clock that keeps jobs itself.  Nothing in that needs a generic method to be
+called through an existential, which is what Embedded Swift rejects: the
+requirement of `Clock` that takes a job mentions only `Self`, and the token's
+`any JobCanceller` is a class-bound existential.  Making these available on
+Embedded Swift is future work.
 
 ## Alternatives considered
 
@@ -1012,40 +962,38 @@ and complicated the API without providing any significant additional
 capability.  A derived `Clock` can simply implement the `schedule` methods
 instead.
 
-### Adding the scheduling methods to `Clock` itself
+### Separate `SchedulingExecutor` and `SchedulingClock` protocols
 
-An earlier revision of this proposal added the two `schedule` methods to
-`Clock` directly, with default implementations that stop the program, so that
-every clock would work with every executor.  We decided on a separate
-refining protocol, `SchedulingClock`, instead, for these reasons:
+An earlier revision of this proposal put the scheduling requirements in two new
+refining protocols, `SchedulingExecutor` and `SchedulingClock`, so that the
+runtime could ask whether an executor or clock could schedule, and
+`Task.sleep()` could look for the best executor in a chain (the one that the
+task was running on, then its preferred task executor, then the current task
+executor, then the default) and skip those that said that they didn't schedule
+against a standard clock (`supportsScheduling(on:)`).  Review showed that it was
+more machinery than it was worth:
 
-* `Clock` is a public protocol with implementations that we do not control.
-  A new requirement on it needs a default implementation to avoid breaking
-  them, and a default implementation of a requirement can't be hidden: as
-  soon as the change ships, clients of `Clock` (testing libraries and clocks
-  in third-party code, for example) can see the new methods and start to use
-  them, and we could never remove them.  That is a heavy commitment to make
-  before the design has been used.
-* A default that stops the program turns "this clock can't schedule work"
-  into a runtime trap that no one can detect in advance.  With a refining
-  protocol, an executor (or `withDeadline`, or anything else that has to
-  schedule against an arbitrary clock) can ask whether the clock is a
-  `SchedulingClock`, and choose what to do if it is not, such as running a
-  helper task that calls `clock.sleep(until:)`, instead of being committed
-  to a trap.
-* A `Clock` that only implements `sleep(until:tolerance:)` (that is, every
-  existing clock) keeps working exactly as it does, with nothing new in its
-  interface and no new way to misuse it.  A clock adopts the new protocol,
-  and the requirements that come with it, only if it can do what the protocol
-  says.
-* The conditional dispatch that this implies, a cast to `SchedulingClock` in
-  an executor that does not recognise a clock, only happens for clocks that
-  are not one of the standard two, so it is not a cost for the common case.
+* Every executor can schedule, because the default hops through the default
+  executor, and the extra hop for an executor that doesn't do its own timers
+  is what the chain was trying to avoid in the first place.  A protocol check
+  (or a cheaper `asSchedulingExecutor` to avoid it) to find out is not needed
+  when the answer is "yes, perhaps by way of a hop".
+* A chain of executors to try was of little use: an executor that the task is
+  running on, or the one that it prefers, with timers of its own is the case
+  that matters, and the executor that the task is running on is already asked
+  first.  Anything it can't do goes to the default executor, as the user of a
+  custom executor would expect, and as the NIO event loops that motivated
+  parts of this design already require.
+* `SchedulingClock` was a second protocol to learn, and code that was generic
+  over `Clock` and wanted to schedule a job had to constrain to it or cast.
+  `Clock` already has a high-level scheduling operation, `sleep`, so a low-level
+  one alongside it, with a default, is the natural shape.
 
-The disadvantage is one more protocol to learn, and that code that is generic
-over `Clock` and wants to schedule a job has to constrain to
-`SchedulingClock`, or cast.  We think that is a fair price for not changing
-`Clock`.
+What this costs is that the new requirements are on public protocols, so that
+the whole of them is committed to as soon as it ships (which is why, in the
+implementation, they are staged as SPI on refining protocols), and that the
+default of `Clock.schedule`, which is there for compatibility, makes a task
+that sleeps.
 
 ### A consuming `cancel`
 
@@ -1100,12 +1048,12 @@ by the timer.
 The result is now a `JobCancellationResult`, which is either that the job has
 been given back, or `.cancelled`, which is what that revision's `true` and
 `false` come to (that the executor will run it, or that there was nothing to
-run), so an executor that can't give jobs back (a platform timer that
-holds the job in a closure, or an event loop on another thread that `cancel`
-can ask to drop the timer but can't wait for) returns `.cancelled`, as before,
-and nothing is asked of it that wasn't.  An executor that can give the job back
-(the cooperative executor, an executor that keeps its timers under a lock, or
-the Dispatch executor, which owns the job when it wins its claim) returns it, and
+run), so an executor that can't give jobs back (a platform timer that holds the
+job in a closure, or an event loop on another thread that `cancel` can ask to
+drop the timer but can't wait for) returns `.cancelled`, as before, and nothing
+is asked of it that wasn't.  An executor that can give the job back (the
+cooperative executor, an executor that keeps its timers under a lock, or the
+Dispatch executor, which owns the job when it wins its claim) returns it, and
 the caller does what it likes with it: a sleeping task's continuation is run,
 which only makes the task runnable, and a deadline's job is simply dropped, and
 `withDeadline` doesn't suspend.
@@ -1152,16 +1100,16 @@ of that: there is nothing else to resume it, and the job is never visible.
 
 ### A separate continuation-based scheduling API
 
-Another exploration gave `SchedulingExecutor` a second pair of requirements
-that took a continuation (wrapped in a new `TimerContinuation` type) rather
-than a job, with default implementations that wrapped the continuation in a
-stand-in job, plus matching `Clock` and `ExecutorImpl.h` hooks.  The intent
-was to let executors resume the task directly.  It doubled the API surface,
-needed conversions whenever a token issued for one form was cancelled as the
-other, and still allocated a stand-in job for any executor that did not
-implement it natively.  Making the continuation itself a job avoids the
-stand-in job with none of that.  The runtime schedules a continuation (for `Task.sleep()`)
-with the job-based requirement, so executors still implement only one method.
+Another exploration gave `Executor` a second pair of requirements that took a
+continuation (wrapped in a new `TimerContinuation` type) rather than a job, with
+default implementations that wrapped the continuation in a stand-in job, plus
+matching `Clock` and `ExecutorImpl.h` hooks.  The intent was to let executors
+resume the task directly.  It doubled the API surface, needed conversions
+whenever a token issued for one form was cancelled as the other, and still
+allocated a stand-in job for any executor that did not implement it natively.
+Making the continuation itself a job avoids the stand-in job with none of that.
+The runtime schedules a continuation (for `Task.sleep()`) with the job-based
+requirement, so executors still implement only one method.
 
 Note that we need the Job-based API in order to implement the existing C
 APIs and hooks, which are public API and are in active use outside of the
@@ -1183,25 +1131,25 @@ to add.
 ### Letting executors run resumption jobs directly
 
 An earlier revision gave `ExecutorJob` an `isResumption` property (and
-`ExecutorImpl.h` a `swift_job_isResumption()`), saying that running the job
-does nothing but make a task runnable.  An executor that saw it was to run the
-job as soon as its timer fired or it was cancelled, rather than enqueue it, since
+`ExecutorImpl.h` a `swift_job_isResumption()`), saying that running the job does
+nothing but make a task runnable.  An executor that saw it was to run the job as
+soon as its timer fired or it was cancelled, rather than enqueue it, since
 running it enqueues the task at its own, current, priority, which avoids the
-inversion described above.  It worked, but it needed every executor to check
-and to be safe to run a job in the places where it did, including from
-`cancel`, and it was a promise about a kind of job that every executor had to
-remember.  Telling the executor that the priority has changed leaves the
-decision to the executor, with nothing to check, and the runtime runs the job
-itself when it is given back.
+inversion described above.  It worked, but it needed every executor to check and
+to be safe to run a job in the places where it did, including from `cancel`, and
+it was a promise about a kind of job that every executor had to remember.
+Telling the executor that the priority has changed leaves the decision to the
+executor, with nothing to check, and the runtime runs the job itself when it is
+given back.
 
 ### Asynchronous requirements for `sleep` and `withDeadline`
 
-An alternative to a job-based primitive is for `SchedulingExecutor` to require
-`sleep` and `withDeadline` themselves, as `async` methods, with the runtime's
-entry points doing no more than finding the executor and calling it.  The state
-of a timer then lives in the frame of the sleeping task, so there is nothing for
-the executor to allocate or to fit into a fixed-size area of a job.  An executor
-can see the task that is waiting, rather than an anonymous job; it can resume the
+An alternative to a job-based primitive is for `Executor` to require `sleep` and
+`withDeadline` themselves, as `async` methods, with the runtime's entry points
+doing no more than finding the executor and calling it.  The state of a timer
+then lives in the frame of the sleeping task, so there is nothing for the
+executor to allocate or to fit into a fixed-size area of a job.  An executor can
+see the task that is waiting, rather than an anonymous job; it can resume the
 task directly when its timer fires on its own thread; and it chooses its own
 synchronisation, with no atomic or cancellation handler from the runtime for an
 executor that does not need them.  Prototypes of both approaches on the same
@@ -1209,14 +1157,14 @@ executor performed about the same.
 
 We did not do this, for these reasons:
 
-* Each executor would have to implement the race between a timer, a
-  cancellation and the scope's exit for each operation, and for each one that is
-  added later, where a primitive has to get it right once, and the generic
-  implementations built on it are shared.  `withDeadline` also has behaviour that
-  is tied into the runtime (cancellation scopes), which each executor would have
-  to be trusted with.
-* It serves tasks, and only the operations that have entry points.  Jobs that are
-  not the continuation of a sleeping task, and the C entry points that this
+* Each executor would have to implement the race between a timer, a cancellation
+  and the scope's exit for each operation, and for each one that is added later,
+  where a primitive has to get it right once, and the generic implementations
+  built on it are shared.  `withDeadline` also has behaviour that is tied into
+  the runtime (cancellation scopes), which each executor would have to be
+  trusted with.
+* It serves tasks, and only the operations that have entry points.  Jobs that
+  are not the continuation of a sleeping task, and the C entry points that this
   proposal has to keep working, need a job-based way to schedule in any case, so
   this would be a second API alongside the first, not instead of it.
 * What it offers that the job-based requirements do not (resuming inline,
@@ -1227,66 +1175,39 @@ We did not do this, for these reasons:
 ### Scheduling against only the system clocks
 
 An executor can only wait on what its platform can wait on, so it has been
-suggested that `SchedulingExecutor` should deal only in the system clocks, with
-requirements that are not generic over the clock (one for each clock, say, or
-one that takes a `SystemClockID` and a time), and leave any other clock to the
-clock.
+suggested that executors should deal only in the system clocks, with
+requirements that are not generic over the clock, and that any other clock
+should be left to the clock.  This design adopts most of that: the system clocks
+have requirements of their own, which an executor implements without a cast,
+and any clock that an executor does not recognise goes to the clock.  What it
+keeps is the generic requirement as well, for two reasons:
 
-The design agrees with the premise: an executor handles the system clocks that
-it says it does (`supportsScheduling(on:)`), and anything else goes to the
-clock.  What it keeps is the generic spelling of the requirement, for these
-reasons:
-
-* The set of system clocks is not the same everywhere, and a requirement for
-  each of them in the protocol builds in the set that we happen to know about.
-  `SystemClockID` can grow, but each case that it gains would be a new
-  requirement, or a new case for every executor to decide about; the generic
-  requirement and `supportsScheduling(on:)` need neither.  A platform with
-  another clock that an executor can wait on, or without one of the two that we
-  have, is handled by the answer that an executor gives, not by the shape of the
-  protocol.  A clock that is not a system clock is a `SchedulingClock`, and
-  needs nothing from the executor.
+* An executor that can do better for a clock that is not a system clock (an
+  event loop with a clock of its own, say) can say so in `schedule<C>`, without
+  the clock's help.  A clock that is not a system clock needs nothing else from
+  an executor, and an executor that does not know the clock hands it back.
 * The generic requirement hands the executor the clock's own `Instant` and
   `Duration`.  A requirement that took a time in some common unit would have the
   runtime convert between them, and decide what happens to a tolerance, and a
   clock with a different notion of time does not convert cleanly (see "Adding
   conversion functions and traits for `Clock`s").
-* The cost is Embedded Swift, which does not allow the requirement to be called
-  through an existential; but the standard clocks do not exist there, and the
-  clock-driven alternative described under "Future directions" is the better fit
-  in any case.
 
-### Adding the delayed-enqueuing methods to `Executor` directly
+The cost is that the set of system clocks is built into the protocol: each one
+that the standard library gains is a new requirement, with a default, and the
+two that there are today are what the requirements describe.  The cost for
+Embedded Swift, which does not allow the generic requirement to be called
+through an existential, is that it doesn't have the generic one.
 
-The alternative to a separate protocol is to add `schedule` and `cancel` to
-`Executor`, with default implementations that hop: they schedule a timer on the
-default executor, which enqueues the job on the executor in question when it
-fires.  Callers would then never have to ask whether an executor schedules
-for itself; they would just ask.  We did not do that, for these reasons:
+### Letting the executor ask a chain of executors
 
-* `Executor` is public, and has conformances that we do not control.  A new
-  requirement needs a default for those to keep working, a default of a public
-  requirement can't be hidden, and requirements can't be added as SPI with
-  defaults, so the whole API surface would be committed to before it had been
-  used.  A protocol that is new can be introduced as SPI, and changed.
-* The question that the runtime has to answer is not "can this executor
-  schedule?" but "which executor in the chain should do the scheduling?":
-  the one the task is running on, then the preferred task executor, then the
-  default.  If every executor claims to schedule, because it has a default, the
-  first one always does, and a timer hops through the default executor even when
-  the task executor that the task prefers has timers of its own (a default on
-  `Executor` does not know what else is in the chain).  Telling
-  executors that schedule for themselves from those that do not is what lets the
-  runtime choose the best, and avoids a hop (an extra job, and for a
-  cancellable one an allocation of its own) when it can.
-* A separate protocol does not lose the fallback.  An executor that returns
-  `false` from `supportsScheduling(on:)` gets the hop, from the runtime, for
-  the standard clocks, and any other clock schedules itself, so an executor that
-  only wants to run jobs does nothing, as it would with a default.
-
-What is different is that the capability is part of the type, and that
-discovering it takes a protocol check, for which `asSchedulingExecutor`
-provides a cheap alternative to a cast.
+An earlier revision had `Task.sleep()` look for an executor that could schedule,
+in the order of the executor the task is on, its preferred task executor, the
+current task executor and then the default executor, rather than ask the one
+that the task is on and let the default hop through the default executor.  The
+chain gave a task whose preferred executor has timers of its own a way to use
+them while it was running on something that has none.  We decided that that case
+was not worth the contract: an executor that wants timers for its tasks has to
+be the one that the task is running on, or the default, as for `enqueue`.
 
 ## Acknowledgements
 
