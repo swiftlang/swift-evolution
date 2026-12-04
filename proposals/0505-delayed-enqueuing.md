@@ -471,12 +471,14 @@ suspended on a continuation, and wants to be resumed at a particular time,
 which it can ask for by scheduling a job that resumes it.  Rather than create
 a separate stand-in job for that, the (split) continuation that the sleeping
 task is waiting on is itself a job, of a kind of its own: running it resumes
-the continuation, and nothing else.  Its storage is the continuation's
-own (it already lives in the task's allocator), so there is no stand-in job
-to allocate, and no tool or executor sees an object that isn't the thing that
-is waiting.  (An executor may still allocate state of its own in order to be
-able to cancel a timer: the Dispatch executor, for example, allocates a small
-amount of bookkeeping and a dispatch source for each timer.)
+the continuation, and nothing else.  The continuation's storage is already there
+(the compiler allocates it in the frame of the function that creates the
+continuation), and the job header sits in the space in front of it that is
+reserved for the header of a task, so there is no stand-in job to allocate, and
+no tool or executor sees an object that isn't the thing that is waiting.  (An
+executor may still allocate state of its own in order to be able to cancel a
+timer: the Dispatch executor, for example, allocates a small amount of
+bookkeeping and a dispatch source for each timer.)
 
 This relies on split continuations, that is, on the `Continuation` type and
 `withContinuation(of:throwing:_:)`, which are proposed separately and which
@@ -596,13 +598,15 @@ bigger: its layout is known to libdispatch (which reads the priority and
 writes the queue at fixed offsets), to the compiler, to the debugger and to
 back-deployed code, and every task starts with it.
 
-The continuation that a sleeping task waits on is allocated by the runtime,
-though, and is not a task, so it can be bigger.  `ExecutorJob` (and
-`UnownedJob`) provide access to storage that it carries for the scheduler.  Only
-a continuation with no result (`Continuation<Void, _>`) can be scheduled, so
-only such a continuation has it; one with a result, which is most of them, is
-no bigger than it would have been, and there is no new type of continuation for
-the purpose:
+The job that resumes a sleeping task is not a task, though, so it need not be
+the size of a job header.  When the runtime schedules the continuation of a
+sleeping task, it prepares it, and allocates, from the sleeping task's own
+allocator, storage for the scheduler, which it frees when the task has been
+resumed.  `ExecutorJob` (and `UnownedJob`) provide access to that storage.  A
+continuation that is never scheduled, which is nearly all of them, is no bigger
+than it would have been, there is no new type of continuation for the purpose,
+and the allocation is the task's own, so it costs a push and a pop of the task's
+stack allocator and no call to `malloc`:
 
 ```swift
 extension ExecutorJob {
@@ -611,25 +615,26 @@ extension ExecutorJob {
   ///
   /// A job that the runtime scheduled itself, as `Task.sleep()` does with the
   /// continuation that it is waiting on, has eight words of storage, zeroed
-  /// when the job is created, for the scheduler that it was given to.  Any
-  /// other job has none, and the closure is passed `nil`.  (Only a continuation
-  /// with no result can be scheduled, and only one has the storage.)
+  /// before the job is given to the scheduler, for the scheduler that it was
+  /// given to.  Any other job has none, and the closure is passed `nil`.  (Only
+  /// a continuation with no result can be scheduled, and the runtime only
+  /// prepares one for it.)
   public func withUnsafeScheduledPrivateData<R, E>(
     body: (UnsafeMutableRawBufferPointer?) throws(E) -> R
   ) throws(E) -> R
 }
 ```
 
-The storage belongs to the scheduler from when it is given the job until it
-runs the job, or until a cancellation that it was asked for has run it, so it
-can use the words for whatever it likes in that time: links for an inbox, a
+The storage belongs to the scheduler from when it is given the job until it runs
+the job, or until a cancellation that it was asked for has run it, so it can use
+the words for whatever it likes in that time: links for an inbox, a
 position in a heap, the deadline.  It can be used from `cancel` too, which can
 rely on the job being there (see "Deciding between the timer and `cancel`"),
 and which is how an executor can put the address of the job in its token (see
 above for why that is enough) and keep everything else in the job.  The
-storage is not valid once the job has run, since running it can free it, and, as
-with the executor private data, the scheduler has to clean up anything that it
-refers to before it runs the job.
+storage is not valid once the job has run, since the runtime frees it once the
+task has been resumed, and, as with the executor private data, the scheduler has
+to clean up anything that it refers to before it runs the job.
 
 Eight words is enough for the executors that we have looked at: an inbox with
 an array-based heap needs three, a timer wheel four, an intrusive tree five,
@@ -810,16 +815,20 @@ calls `swift_job_alloc` in its deadline implementation has to cope with
 `NULL` (by allocating the memory some other way), which it did not have to
 for jobs that were tasks.
 
-A split continuation now begins with a job header and has a job kind of its own,
-in the range of kinds that are private to the implementation, but that does not
-change any existing layout or kind.  If the continuation has no result, its
-allocation also has eight more words after its context, for the scheduler (see
-"Storage for the scheduler"); nothing outside the runtime looks past the job
-header and the resume context, whose offset does not change, and the size of the
-job header itself, which libdispatch, the compiler and the debugger depend on,
-does not change either.  The runtime gains two entry points,
+The storage that the compiler allocates for a split continuation does not change
+size, and neither does anything that generated code reads: the job header of a
+split continuation sits in the space that is already reserved in front of
+`ResumeContext` for the header of a task, and the runtime's own fields (which
+are not ABI) come after it.  A split continuation is recognised by its job kind,
+which is one of the kinds that are private to the implementation, rather than by
+a marker word, and it can be run as a job only once the runtime has prepared it
+for that, which it does only for a continuation with no result.  The storage for
+the scheduler, eight words, comes from the sleeping task's allocator when the
+runtime schedules the continuation, and is freed when the task has been resumed;
+the continuation is not bigger for it.  The runtime gains the entry points
 `swift_job_claimForTimer` and `swift_job_getScheduledPrivateData`, which the
-Swift API described above uses.
+Swift API described above uses, and two that allocate and free the scheduler's
+storage.
 
 ## Implications on adoption
 
