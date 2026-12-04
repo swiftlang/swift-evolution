@@ -200,7 +200,7 @@ func callBorrowed(_ job: borrowing @once () -> Void) {
 
 Since a borrowing callee does not own a `@once` value, it is not obligated to call it. That obligation stays with the caller, which still owns the value after the callee returns and must consume it on every path.
 
-Parameters with these function types may also be declared `inout`, and they follow the same rules as `inout` parameters of other noncopyable types. The callee may call the parameter, but if it does, it must reinitialize the parameter before it returns or throws:
+Parameters with these function types may also be declared `inout`. As with ordinary function types, the type of an `inout` parameter is implicitly escaping, so an `inout` `@once` or `@callable(once)` parameter holds an escaping function value. These parameters follow the same rules as `inout` parameters of other noncopyable types. The callee may call the parameter, but if it does, it must reinitialize the parameter before it returns or throws:
 
 ```swift
 func callAndReplace(_ f: inout @once () -> Void) {
@@ -227,7 +227,30 @@ func replaceAtMostOnce(_ f: inout @callable(once) () -> Void) {
 
 The callee is not obligated to call an `inout` `@once` parameter. Whether or not the callee calls it, the caller owns the parameter's value after the callee returns, so the caller remains obligated to consume it.
 
-Like ordinary function types in parameter positions, `@once` and `@callable(once)` types are not escaping unless the `@escaping` attribute is specified. As with ordinary function types, the types of `inout` parameters are always escaping.
+Like ordinary function types in parameter positions, `@once` and `@callable(once)` types are not escaping unless the `@escaping` attribute is specified or the parameter is `inout`.
+
+Although a `consuming` parameter is ordinarily mutable, a non-escaping `@once` or `@callable(once)` parameter is immutable, whether it is implicitly or explicitly `consuming`. The callee may still consume the parameter by calling it or by transferring ownership of it, but it may not assign a new value to the parameter or pass it as an `inout` argument:
+
+```swift
+func callAndRebind(_ body: consuming @once () -> Void) {
+  body()
+  body = { ... } // error: cannot assign to value: 'body' is a non-escaping '@once' parameter
+}
+```
+
+A non-escaping function value does not own the context of its closure, so it may only be used within the scope that forms it. If a non-escaping parameter could be reassigned, a closure formed in an inner scope could outlive that scope:
+
+```swift
+func callLater(_ body: @callable(once) () -> Void) {
+  do {
+    var count = 0
+    body = { count += 1 } // error: cannot assign to value: 'body' is a non-escaping '@callable(once)' parameter
+  }
+  body() // would modify 'count' after its scope ends
+}
+```
+
+An escaping `@once` or `@callable(once)` parameter owns the context of its closure, so it may be reassigned, subject to the same rules as other noncopyable bindings: a `@once` parameter must be consumed before it is reassigned.
 
 ### Implicit `self` capture
 
