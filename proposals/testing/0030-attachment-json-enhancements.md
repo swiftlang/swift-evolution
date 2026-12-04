@@ -3,9 +3,9 @@
 * Proposal: [ST-0030](0030-attachments-in-swift-testing-json.md)
 * Authors: [Jonathan Grynspan](https://github.com/grynspan)
 * Review Manager: [Maarten Engels](https://github.com/maartene)
-* Status: **Active Review (November 17...November 29, 2026)**
+* Status: **Accepted**
 * Implementation: [swiftlang/swift-testing#1845](https://github.com/swiftlang/swift-testing/pull/1845)
-* Review: ([pitch](https://forums.swift.org/t/pitch-attachments-in-the-swift-testing-json-event-stream/89956)) ([review](https://forums.swift.org/t/st-0030-attachments-in-the-swift-testing-json-event-stream-tooling-enablement/90815))
+* Review: ([pitch](https://forums.swift.org/t/pitch-attachments-in-the-swift-testing-json-event-stream/89956)) ([review](https://forums.swift.org/t/st-0030-attachments-in-the-swift-testing-json-event-stream-tooling-enablement/90815)) ([acceptance](https://forums.swift.org/t/accepted-st-0030-attachments-in-the-swift-testing-json-event-stream-tooling-enablement/91401))
 
 ## Introduction
 
