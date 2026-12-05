@@ -1,0 +1,798 @@
+# Scope parameters for functions and non-escapable types
+
+* Proposal: [SE-NNNN](NNNN-filename.md)
+* Authors: [Aviva Ruben](https://github.com/a-viv-a), [John McCall](https://github.com/rjmccall)
+* Review Manager: TBD
+* Status: **Awaiting implementation**
+* Roadmap: TBD
+* Experimental Feature Flag: `ScopeRestrictions`
+* Review: ([pitch](https://forums.swift.org/...))
+
+## Summary of changes
+
+Allows functions and non-escapable types to more precisely describe their lifetime restrictions using explicit scope parameters.
+
+This document attempts to comprehensively describe the new feature that we propose to add to Swift.
+There are far too many pieces here to reasonably consider it as a single proposal, and it will need to be split up before going through evolution review.
+
+## Motivation
+
+[SE-0446][] allows types to declare that their values carry lifetime dependencies and cannot be permitted to escape from certain local scopes.
+This capability is core to the [`Span`][SE-0447] and [`Ref`][SE-0519] families of types, which allow safe and highly efficient abstraction over local allocations and accesses to memory.
+These are powerful tools for optimizing the low-level performance of a Swift program.
+
+But the basic feature defined by SE-0446 has significant limits.
+Most importantly, it cannot describe the relationships between different non-escapable values.
+Over the last few years, Swift has been exploring various extensions to this feature, most notably with the [experimental lifetime dependencies feature][lifetime-dependencies].
+This has been highly successful in enabling wider adoption of spans and other non-escapable types in performance-sensitive Swift code.
+Still, we haven't been able to extend SE-0446's language model in some important directions.
+In particular, we've struggled to find ways to allow abstraction over non-escapable types, like storing them in arrays and dictionaries.
+We believe that doing this successfully demands a more precise accounting of [scope restrictions][scope-restrictions], specifically by carrying them in the types of non-escapable values.
+
+## Proposed solution
+
+Types can now declare scope parameters in their generic parameter lists:
+
+```swift
+struct Span<scope data, Element> {
+  // The identifier `data` is usable as a scope name within
+  // this lexical scope.
+}
+
+```
+
+Types with scope parameters are unconditionally `~Escapable`, other than the impact of the [`immortal` scope](#immortal-scope).
+
+Functions can also declare scope parameters:
+
+```swift
+func firstHalf<scope data, T>(_ s: Span<data, T>) -> Span<data, T> {
+  ...
+}
+```
+
+Note the use of the scope *parameter* as a scope *argument* in the parameter and result types of the function.
+
+This specific function can be written more concisely using the `scope` operator on a parameter reference:
+
+```swift
+func firstHalf<T>(_ s: Span<T>) -> Span<scope(s), T> {
+  ...
+}
+```
+
+Or, even more concisely, by relying on the rules for inferring scope relationships between parameters and results:
+
+```swift
+func firstHalf<T>(_ s: Span<T>) -> Span<T> {
+  ...
+}
+```
+
+## Detailed design
+
+### Scope parameters
+
+Scope parameters can appear in generic parameter lists, introduced by the new context-sensitive keyword `scope`:
+
+```text
+generic-parameter ::= scope-parameter
+scope-parameter ::= scope-parameter-modifier? 'scope' identifier
+```
+
+```swift
+struct Span<scope data, Element> { ... }
+```
+
+Scope parameters must be a prefix of the generic parameter list; they cannot be interleaved with other generic parameters.
+
+A function, initializer, or subscript may have additional anonymous scope parameters inferred from its signature.
+See the section on [scope argument inference](#scope-argument-inference).
+
+A scope parameter of a function, initializer, or subscript must be referenced in the signature of the declaration.
+(As with generic parameters, Swift does not provide a way to directly specify scope arguments on uses of these; they are always inferred from the value arguments and type context.)
+
+An unconditionally `~Escapable` has an implicit scope parameter if one is not declared.
+See the section on [scope parameters and escapability](#scope-parameters-and-escapability).
+
+### Scope constraints
+
+A `where` clause may declare restrictions on scope parameters:
+
+```text
+requirement ::= scope-requirement
+scope-requirement ::= scope-argument '<=' scope-argument
+scope-requirement ::= scope-argument '>=' scope-argument
+```
+
+A `<=` constraint states that the scope on the right cannot end before the scope on the left.
+A `>=` constraint states that the scope on the left cannot end before the scope on the right.
+
+A scope constraint may not be written explicitly in terms of the `immortal` scope.
+(Every scope is outlived by the `immortal` scope, and a scope that must outlive the `immortal` scope must be the `immortal` scope itself.)
+
+A declaration may have additional additional scope constraints inferred from its signature.
+See [scope constraint inference](#scope-constraint-inference).
+
+### Scope signatures
+
+The *scope signature* of a declaration is its list of scope parameters (including those inferrred by scope argument inference) and its set of scope constraints (including those inferred by scope constraint inference).
+
+A declaration's scope signature is largely independent of its generic signature.
+They are written in the same list for syntax reasons, not because they are inherently tied together.
+A declaration with only scope parameters is not considered "generic" for the purposes of most existing language rules, such the rule that forbids generic types from having `static` stored properties.
+
+### Scope arguments
+
+Scope arguments may appear in a generic argument list.
+
+```text
+generic-argument ::= scope-argument
+scope-argument ::= identifier
+scope-argument ::= 'scope' identifier
+scope-argument ::= 'scope' '&' identifier
+scope-argument ::= 'scope' 'yield'
+scope-argument ::= 'scope' '_'
+```
+
+In the first form (`id`), the `identifier` must resolve to a scope parameter.
+The scope argument refers to the scope to which this scope parameter is bound.
+
+In the second form (`scope id`), the `identifier` must resolve to a value parameter or local variable.
+The type of the variable (after [scope argument inference](#scope-argument-inference)) must depend on a unique non-`immortal` scope.
+The scope argument refers to this scope.
+The scope must not be [flow-sensitive](#flow-sensitive-scope-arguments).
+
+In the third form (`scope &id`), the `identifier` must resolve to a value parameter that is either `borrowing` or `inout`.
+This includes `self` in `nonmutating` or `mutating` methods, as well as parameters that are implicitly `borrowing`.
+The scope argument refers to the [access scope](#parameter-access-scopes) of this parameter.
+
+The fourth form (`scope yield`) is permitted only in the yield clause of a [coroutine function with yields][single-yield].
+The scope argument refers to the scope of the yield, which begins when the coroutine yields to its caller and ends when the caller resumes the coroutine.
+
+In the fifth form (`scope _`), the scope argument is a placeholder.
+The scope argument is [inferred from context](#scope-argument-inference) exactly as if nothing were written.
+
+Any scope arguments in a generic argument list must be a prefix of the overall list.
+If a generic argument list contains any scope arguments, the type to which the arguments are applied must be declared with a generic parameter list with an equal number of scope parameters.
+
+<a id="parameter-access-scopes"/>
+<a id="yield-access-scopes"/>
+### Parameter and yield access scopes
+
+Scope arguments may be applied to a `borrowing` or `inout` parameter or yield modifier:
+
+```text
+parameter-modifier ::= 'borrowing' '<' scope-argument '>'
+parameter-modifier ::= 'inout' '<' scope-argument '>'
+```
+
+Every `borrowing` or `inout` parameter or yield has an access scope.
+If one is not written explicitly, it is [inferred](#scope-argument-inference) as if it were written with a placeholder (`scope _`).
+Parameter and yield access scopes rarely need to be written explicitly.
+
+`consuming` parameters do not have access scopes.
+The consumption operation never outlasts the call.
+
+### Immortal scope
+
+The special identifier `immortal` identifies to a scope that never ends within the observation of the program.
+
+`immortal` is not a special case in the grammar.
+It is resolved by name lookup like a declaration in the top level of the `Swift` module and therefore can be shadowed both by other modules and lexical scopes, although code is encouraged not to do so.
+
+An arbitrary scope `s` always satisfies `s <= immortal`.
+The reverse, `s >= immortal`, is true only when `s` is the immortal scope.
+
+`immortal` scope arguments has a special interaction with the `Escapable` protocol.
+See the section on [scope parameters and escapability](#scope-parameters-and-escapability).
+
+### Saturated and unsaturated types
+
+A reference to a type with scope parameters that does not provide corresponding scope arguments is considered *unsaturated*.
+This can either arise from a bare type name (e.g. `Span`) or from the use of a `generic-argument-clause` that does not contain any scope arguments (e.g. `Span<Int>`).
+
+An unsaturated type can be used as:
+- a generic argument corresponding to a [scope-generic type parameter](#scope-generic-type-parameters);
+- a scope-generic associated type; or
+- the underlying type of a `typealias`.
+
+If the underlying type of a `typealias` is an unsaturated type, the `typealias` implicitly gains the same scope signature as the referenced type.
+Such a `typealias` may have generic parameters, but it must not have its own scope parameters.
+
+In any other context than these, unsaturated types are implicitly saturated as if their scope arguments were all provided as placeholders (`scope _`).
+The actual scope arguments must then be determined by [scope argument inference](#scope-argument-inference).
+
+If a generic argument clause provides placeholder scope arguments for its scope parameters, the resulting type is not considered unsaturated.
+Such a type cannot be used where a scope-generic type is required.
+
+### Scope argument inference
+
+In many contexts, scope arguments do not need to be written explicitly.
+This significantly cuts down what would otherwise be an onerous annotation burden.
+
+In all cases, types are first saturated with placeholder scope arguments:
+- `borrowing` and `inout` parameter modifiers are given the access scope `scope _` if they do not already have one.
+  For example, `(borrowing String) -> Bool` becomes `(borrowing<scope _> String) -> Bool`.
+- References to types with scope parameters which do not already have scope arguments are given a scope argument `scope _` for each scope parameter.
+  For example, `Span<UInt8>` becomes `Span<scope _, UInt8>`.
+  This is skipped if an unsaturated type is allowed in the position where the reference appears.
+
+We can now think of inference purely in terms of deducing a real scope argument for all the placeholder scope arguments in a type.
+It proceeds according to where the placeholder appears, considering the following rules in order.
+If no rule applies, then inference fails, and the programmer must specify the scope explicitly.
+
+#### Parameter scope creation
+
+If the placeholder is in the parameter clause of the innermost function type that it is part of, then a new, anonymous scope parameter is added to that function type, and the placeholder is replaced with a reference to this scope parameter.
+
+```swift
+// Before placeholder saturation.
+func containsZero(data: Span<UInt8>) -> Bool
+
+// After placeholder saturation.
+// The 'borrowing' modifier is not really meaningful for a parameter of
+// type Span, but it is included here to demonstrate the general pattern.
+func containsZero(data: borrowing<scope _> Span<scope _, UInt8>) -> Bool
+
+// After parameter scope creation.
+// Note that the new scope parameters are actually anonymous,
+// in the sense that source code cannot name them directly.
+func containsZero<scope a, scope b>(data: borrowing<a> Span<b, UInt8>) -> Bool
+```
+
+The order in which new parameters are added to the function type is unimportant.
+This is because Swift does not provide any way for function calls to directly specify the scope arguments of the function.
+Instead, scope arguments are always inferred from the use site, just like the type arguments of generic functions.
+
+Note that parameter scope creation can add scope arguments to a function *type*, not just a function declaration.
+See the section on [scope-generic function types](#scope-generic-function-types).
+
+#### Yield scope inference
+
+If the placeholder is in the [yield clause][single-yield] of the innermost function type that it is part of, it is replaced with `scope(yield)`.
+
+#### Result scope inference
+
+If the placeholder is in the result clause of the innermost function type that it is part of, then inference attempts to select a single scope from the scope parameters of that function.
+This is permitted only when there is exactly one such placeholder in the result type; if there are multiple, inference fails and the programmer must specify the scope explicitly.
+
+The set of candidate scope arguments `C` is defined as follows:
+
+- `C` is the set of non-`immortal` scope arguments in the types of the parameters, including the `self` parameter of methods; or if that is empty, then
+
+- `C` is the set of access scopes of any `borrowing` or `inout`
+  parameters, including the `self` parameter of methods.
+
+If all the scope arguments in `C` resolve to a unique scope `s`, then the placeholder is replaced with `s`.
+Otherwise, inference fails, and the programmer must specify the scope explicitly.
+
+For example:
+
+```swift
+// There are no scope arguments in the parameter types, so C is the
+// set {scope &values}. Since this is a unique scope, inference
+// deduces that the placeholder is `scope &values`.
+func max<T: ~Copyable & Comparable>(
+    of values: [T]
+  ) -> Ref<scope _, T>?
+
+// C is the set {elements}, which is a unique scope, and so inference
+// deduces that the placeholder is `elements`.
+func max<scope elements, T: ~Copyable & Comparable>(
+    of values: Span<elements, T>
+  ) -> Ref<scope _, T>?
+
+// C is the set {elements, refs}, which is not a unique scope, and so
+// scope inference fails.
+func max<scope elements, scope refs, T: ~Copyable & Comparable>(
+    of refs: Span<elements, Ref<refs, T>>
+  ) -> Ref<scope _, T>?
+```
+
+#### Scope inference from initializers
+
+If the placeholder is in the type of a `let` constant with an initializer, or of a non-local variable with an initializer, then inference attempts to match the placeholder with the scope argument in the corresponding position in the type of the initializer.
+For example:
+
+```swift
+// Suppose that makeSpan() returns a Span<a, Int>.
+// Then the placeholder is inferred to be `a`.
+let span: Span<scope _, Int> = makeSpan()
+```
+
+If an exact match is not possible for some reason, inference fails, and the programmer must specify the scope explicitly.
+An exact match may fail due to the use of `typealias`es:
+
+```swift
+typealias IntSpanPair<scope s> = (Span<s, Int>, Span<s, Int>)
+
+// Suppose that `foo()` returns a (Span<a, Int>, Span<b, Int>) where
+// `a` and `b` are unrelated scopes. Then there is no unique scope that
+// the placeholder can be bound to, so the match must fail.
+let pair: IntSpanPair<scope _> = foo()
+```
+
+#### Flow-sensitive scope arguments
+
+If a placeholder scope argument is in the type of a local `var`, then inference replaces the placeholder with a new flow-sensitive scope variable associated with the `var`.
+References to the `var` are then checked in a flow-sensitive manner which allows the type of the `var` to be refined over the course of the function.
+
+##### Scope generalization in `var` type inference
+
+When any part of the type of a local `var` is inferred from its initializer, the inferred type is *scope-generalized*: any scope arguments in the inferred portion of the type are replaced with placeholders.
+This applies to full inference (e.g. `var x = foo()`), partial inference (e.g. `var y: Set = bar()`), and placeholder inference (e.g. `var z: [String: _] = baz()`).
+Scope generalization does not apply to any scope arguments which were written explicitly in the type of the variable.
+
+For example:
+
+```swift
+func visit<scope s>(values: Span<s, Int>) {
+  // `temp` is scope-generalized to `Span<scope _, Int>`.
+  var temp = values
+}
+```
+
+Scope generalization ignores any type sugar in the inferred type.
+For example:
+
+```swift
+typealias IntSpanPair<scope s> = (Span<s, Int>, Span<s, Int>)
+
+func makePair() -> IntSpanPair<immortal>
+
+// `pair` is scope-generalized to `(Span<scope _, Int>, Span<scope _, Int>)`.
+// That is, the flow-sensitive checking permits the scopes of the
+// two spans to be refined independently, even though this would not
+// be allowed by `IntSpanPair`.
+var pair = makePair()
+```
+
+##### Flow-sensitive checking
+
+Uses of the `var` are classified as follows:
+
+- *Assignments* to the `var` are simple assignments to it (`x = foo()`), including its immediate initialization (if any).
+
+- *Non-assignment accesses* to the `var` are any other direct use of it, including copies, borrows, `inout` mutations, and its destruction (if any).
+
+- *Escapes* of the variable are captures of the variable in an escaping closure, local function, or accessor.
+
+The *escape shadow* of the `var` is the set of points in the control flow graph which can be reached following an escape of the `var`.
+At these points, Swift can no longer reason locally about the uses of the `var`, so flow-sensitive analysis is impossible even for other accesses.
+The *escape zones* of the `var` are the maximal partition of the escape shadow using the rule that no zone is reachable from another.
+
+If an assignment is not in an escape zone, then new bindings for the flow-sensitive scope variables are inferred from the type of the assigned value using the same rules as [scope inference from initializers](#scope-inference-from-initializers).
+Any prior bindings on this control path are forgotten.
+
+If a non-assignment access is not in an escape zone, bindings for the flow-sensitive scope variables are *observed*.
+Swift attempts to deduce a type for the current access to the `var` which both:
+- satisfies the requirements of the access and
+- is a [scope supertype](#scope-subtyping) of the type of the `var` after its last use on each control path that reaches the access.
+This type then becomes the type of the `var` following the access.
+It is an error if the deduction fails.
+
+For each escape zone, Swift attempts to deduce a type for the `var` which both:
+- satisfies the requirements of all accesses in the zone and
+- is a [scope supertype](#scope-subtyping) of the type of the `var` after its last use on each control path that enters the zone.
+This type then becomes the type of the `var` at each access in the zone.
+It is an error if the deduction fails.
+
+Let's work through this in an example:
+
+```swift
+func choose(one: Span<Int>, two: Span<Int>) -> [Span<scope one ^ scope two, Int>] {
+  var array = [Span<Int>]()
+  if !one.isEmpty {
+    array.append(one)
+  } else {
+    array.append(two)
+  }
+  return array
+}
+```
+
+This example type-checks; let's see why.
+
+```swift
+// Let's spell out the scope parameters here.
+func choose<scope _one, scope _two>(one: Span<_one, Int>,
+                                    two: Span<_two, Int>)
+  -> [Span<_one ^ _two, Int>] {
+
+  // The initializer expression `[Span<Int>]()` has type `[Span<immortal, Int>]`.
+  // The type of `array` is fully inferred from this type, so scope
+  // generalization transforms it to `[Span<scope _, Int>]`.
+  // Placeholder inference then replaces these placeholders with new
+  // flow-sensitive scope variables: `[Span<scope fsv_0, Int>]` over `{fsv_0}`.
+  var array: [Span<Int>]
+
+  // The initialization can now be thought of as a separate assignment.
+  // This is a simple assignment, and it's not part of any escape zone,
+  // so it replaces any prior bindings and infers fsv_0 := immortal.
+  array = [Span<Int>]()
+
+  // If we used `array` at this point, we'd observe the type
+  // `[Span<immortal, Int>]` for it.
+
+  if !one.isEmpty {
+    // This access refines the type of `array` to `[Span<_s0, Int>]` for
+    // some as-yet-unknown scope variable `_s0`. This type:
+    // (1) must be usable as the `self` argument for this call to `append` and
+    // (2) must be a scope-supertype of the last type of `array` on
+    //     all control paths leading to this point. Here, this is just
+    //     `[Span<immortal, Int>]`.
+    //
+    // Let's look at (1) first:
+    //
+    // `Array.append` has type `<Element> (inout [Element], Element) -> ()`.
+    //
+    // `one` is a by-value argument, so its type (`Span<_one, Int>`) must be
+    // a scope-subtype of `Element`.
+    //
+    // `array` is an `inout` argument, so its type (`[Span<_s0, Int>]`) must
+    // exactly match `[Element]`.
+    //
+    // Meanwhile, (2) tells us that `[Span<_s0, Int>]` must be a
+    // scope-supertype of `[Span<immortal, Int>]`.
+    //
+    // One solution to this set of constraints is:
+    //   Element := Span<_one, Int>
+    //   _s0 := _one
+    //
+    // So we can observe the type `[Span<_one, Int>]` for `array` here.
+    array.append(one)
+
+  } else {
+
+    // Using the same logic, we can observe the type `[Span<_two, Int>]` here.
+    array.append(two)
+  }
+
+  // This access refines the type of `array` to `[Span<_s1, Int>]` for
+  // some as-yet-unknown scope varriable `_s1`.
+  //
+  // The access requires this to be a scope-subtype of
+  // `[Span<_one ^ _two, Int>]` because it must be converted to
+  // the return type.
+  //
+  // Flow-sensitivity requires it to be a scope-supertype of both
+  // `[Span<_one, Int>]` (the last type of `array` from the path through
+  // the `if` block) and `[Span<_two, Int>]` (the last type of `array`
+  // from the path through the `else` block).
+  //
+  // One solution to this set of constraints is:
+  //   _s1 := _one ^ _two
+  //
+  // So we can observe the type `[Span<_one ^ _two, Int>]` for `array` here.
+  return array
+}
+```
+
+### Scope constraint inference
+
+A function, initializer, or subscript may implicitly constrain its scope parameters based on how they are used in the signature.
+If a scope constraint is necessary in order to make the signature valid, and the constraint involves one or more of the declaration's own scope parameters, it is implicitly added to the declaration's scope signature.
+If the constraint would only constrain enclosing scope parameters, it is an error; such a constraint must be explicitly specified with a `where` clause in order to make it clear that the member is not always present on the type.
+
+For example:
+
+```swift
+struct Pair<scope inner, scope outer> where inner <= outer {}
+
+// Implicitly interpreted as:
+//   func use<scope a, scope b>(pair: Pair<a, b>) where a <= b
+func use(pair: Pair) {}
+```
+
+### Scope subtyping
+
+Consider a type like `Span`.
+It's always sound to replace the scope argument of a span with a narrower scope argument (a strictly smaller scope).
+This is because `Span`'s relationship to its scope parameter is that values of the span can only be used within that scope.
+Code that only uses the span within a strictly smaller scope than S is necessarily not using the span outside of S.
+
+Similarly, it is always sound to narrow the scope restriction of the element type of a `Span`.
+This is because `Span` is solely a *producer* of its elements.
+Code that can safely work with a narrower restriction on the elements is necessarily also able to work with the original restriction.
+
+However, it is not sound to narrow the scope restriction of the element type of a `MutableSpan`.
+This is because `MutableSpan` is not solely a producer of its elements; it can also store them.
+If you could narrow the scope restriction of the elements of a mutable span, you could store an element with a narrower restriction into the array, and then code working with the original array could read that element out as if it had the original restriction.
+
+We can express this core soundness property using a relationship of *scope subtyping* between types.
+Scope subtyping is similar in many ways to Swift's normal subtyping rules.
+Most importantly, values of a scope subtype of `T` can be converted to `T`, just like values of subclass type can be converted to their superclasses.
+
+But Swift's normal subtyping rules can change the representations of types; for example, `Int` is considered a subtype of `Int?`.
+Applying this to arbitrary component values of an arbitrary type at runtime can get expensive, and it would require a complex, user-customizable system of subtype transformation.
+Swift therefore only support variant conversions for specific builtin and library types, like functions, tuples, `Optional`, and `Array.`
+This caveat does not apply to scope subtyping: because scope restrictions use erasure semantics, scope subtyping conversions never change the representation of a value.
+Scope subtyping can therefore be efficiently supported whenever it is sound for the type.
+
+Types with a "immutable value semantics" relationship to a particular type parameter should generally declare it as narrowable.
+Arrays, dictionaries, and immutable spans match this criterion.
+Mutable spans and classes usually do not.
+
+#### Scope variance declarations
+
+Types must explicitly opt in to variance.
+Rust has a system for inferring variance from how the lifetime parameter is used within the type, and it has proven problematic; abstractions implemented directly in terms of unsafe types, especially, are prone to being incorrectly inferred as narrowable.
+
+Variance can be expressed as a modifier on scope parameters and non-escapable type parameters:
+
+```text
+scope-parameter-modifier ::= scope-variance-modifier
+generic-parameter ::= scope-variance-modifier? type-name
+generic-parameter ::= scope-variance-modifier? type-name ':' type-identifier
+generic-parameter ::= scope-variance-modifier? type-name ':' protocol-composition-type
+
+scope-variance-modifier ::= 'narrowable'
+```
+
+Variance modifiers are only allowed on the parameters of types.
+A type parameter may only be declared with a variance modifier if it is `~Escapable`.
+
+For now, types can only declare parameters as `narrowable`.
+The reverse relationship (perhaps `widenable`) is of theoretical interest, but it seems unlikely to be used in practice.
+Very few types are strict consumers of a type or scope argument.
+Functions have this relationship with their parameters, and Swift does support this contravariant relationship on functions, but we see little reason to allow further abstraction over it.
+
+The definition of a type is restricted with respect to its narrowable parameters:
+
+- If a `typealias` declares a `narrowable` parameter, that parameter may only be used in a covariant position in the underlying type of the `typealias`.
+
+- If a `struct` declares a `narrowable` parameter, that parameter may only be used in a covariant position in the types of the stored properties of the `struct`.
+
+- If an `enum` declares a `narrowable` parameter, that parameter may only be used in a covariant position in the types of the payload types of the `enum`.
+
+- If a `class` or `actor` declares a `narrowable` parameter, that parameter may only be used in a covariant position in the types of the immutable stored properties of the `class` or `actor`, and it may not be used in the type of a mutable stored property at all.
+
+A covariant position in a type `T` is a component of the type expression of `T` such that, if the component were replaced by `A` to form `T_A` and by `B` to form `T_B`, then `T_A` would be a scope subtype of `T_B` if (if the component is a type) `A` is a scope-subtype of `B` or (if the component is a scope argument) `A >= B`.
+
+As a technical note, `narrowable` is a covariant relationship for type parameters.
+It is actually a contravariant relationship for scope parameters, because the "sub" direction flips (a span contrained to a *sub*scope is a *super*type).
+The Rust documentation plays a neat trick where it talks about lifetimes having a *subtype* relationship that is the opposite of the *sub-lifetime* relationship.
+Overall, however, we feel that is clearer to sidestep this discussion by avoiding the formal terms outside of these definitions.
+"Narrowability" captures the intuitive direction for both scopes and types.
+
+#### The scope subtyping relation
+
+The scope subtyping relation is a partial order defined by the transitive closure of the following rules.
+For convenience, the following are true throughout the following:
+- Any name starting with `T` is an arbitrary type.
+- `X` and `Y` are arbitrary types where `X` is a scope subtype of `Y`.
+- `a` and `b` are arbitrary scopes such that `a >= b`.
+- `...` expansions in parallel positions match identical structure in types.
+
+- If a type `A` has a `narrowable` type parameter `P`, then `A<..., X, ...>` is a scope subtype of type `A<..., Y, ...>` (where `X` and `Y` correspond to `P`).
+
+- If a type `A` has a `narrowable` scope parameter `s`, then `A<..., a, ...>` is a scope subtype of type `A<..., b, ...>` (where `a` and `b` correspond to `s`).
+
+- The tuple type `(..., X, ...)` is a scope subtype of `(..., Y, ...)`.
+
+- The function type `@... (...) -> X` is a scope subtype of `@... (...) -> Y`.
+
+- The function type `@... (..., consuming Y, ...) -> T` is a scope subtype of `@... (..., consuming X, ...) -> T`.
+
+- The function type `@... (..., borrowing<b> Y, ...) -> T` is a scope subtype of `@... (..., borrowing<a> X, ...) -> T`.
+
+- The function type `@... (..., inout<b> T0, ...) -> T1` is a scope subtype of `@... (..., inout<a> T0, ...) -> T1`.
+
+Note that there is no scope subtyping relation for metatypes (`X.Type`).
+
+
+
+
+TODO from here
+
+### Scope parameters and escapability
+
+### Scope-generic function types
+
+### Scope-generic type parameters
+
+A type parameter or associated type may be declared with a scope signature:
+
+```text
+generic-parameter ::= type-name generic-parameter-clause generic-where-clause?
+
+protocol-associated-type-declaration ::= attributes? access-level-modifier? associatedtype typealias-name generic-parameter-clause? type-inheritance-clause? typealias-assignment? generic-where-clause?
+```
+
+The `generic-parameter-clause` may contain only scope parameters.
+
+Requirements in the `generic-where-clause` of an `associatedtype` declaration which refer to scope parameters declared in the `generic-parameter-clause` apply to the scope signature of the associated type, not to the requirement signature of the protocol.
+
+If 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## Source compatibility
+
+Describe the impact of this proposal on source compatibility.  As a
+general rule, all else being equal, Swift code that worked in previous
+releases of the tools should work in new releases.  That means both that
+it should continue to build and that it should continue to behave
+dynamically the same as it did before.  Changes that cannot satisfy
+this must be opt-in, generally by requiring a new language mode.
+
+This is not an absolute guarantee, and the Language Workgroup will
+consider intentional compatibility breaks if their negative impact
+can be shown to be small and the current behavior is causing
+substantial problems in practice.
+
+For proposals that affect parsing, consider whether existing valid
+code might parse differently under the proposal.  Does the proposal
+reserve new keywords that can no longer be used as identifiers?
+
+For proposals that affect type checking, consider whether existing valid
+code might type-check differently under the proposal.  Does it add new
+conversions that might make more overload candidates viable?  Does it
+change how names are looked up in existing code?  Does it make
+type-checking more expensive in ways that might run into implementation
+limits more often?
+
+For proposals that affect the standard library, consider the impact on
+existing clients.  If clients provide a similar API, will type-checking
+find the right one?  If the feature overloads an existing API, is it
+problematic that existing users of that API might start resolving to
+the new API?
+
+## ABI compatibility
+
+Describe the impact on ABI compatibility.  As a general rule, the ABI
+of existing code must not change between tools releases or language
+modes.  This rule does not apply as often as source compatibility, but
+it is much stricter, and the Language Workgroup generally cannot allow
+exceptions.
+
+The ABI encompasses all aspects of how code is generated for the
+language, how that code interacts with other code that has been
+compiled separately, and how that code interacts with the Swift
+runtime library.  Most ABI changes center around interactions with
+specific declarations.  Proposals that do not affect how code is
+generated to interact with an external declaration usually do not
+have ABI impact.
+
+For proposals that affect general code generation rules, consider
+the impact on code that's already been compiled.  Does the proposal
+affect declarations that haven't explicitly adopted it, and if so,
+does it change ABI details such as symbol names or conventions
+around their use?  Will existing code change its dynamic behavior
+when running against a new version of the language runtime or
+standard library?  Conversely, will code compiled in the new way
+continue to run on old versions of the language runtime or standard
+library?
+
+For proposals that affect the standard library, consider the impact
+on any existing declarations.  As above, does the proposal change symbol
+names, conventions, or dynamic behavior?  Will newly-compiled code work
+on old library versions, and will new library versions work with
+previously-compiled code?
+
+This section will often end up very short.  A proposal that just
+adds a new standard library feature, for example, will usually
+say either "This proposal is purely an extension of the ABI of the
+standard library and does not change any existing features" or
+"This proposal is purely an extension of the standard library which
+can be implemented without any ABI support" (whichever applies).
+Nonetheless, it is important to demonstrate that you've considered
+the ABI implications.
+
+If the design of the feature was significantly constrained by
+the need to maintain ABI compatibility, this section is a reasonable
+place to discuss that.
+
+## Implications on adoption
+
+The compatibility sections above are focused on the direct impact
+of the proposal on existing code.  In this section, describe issues
+that intentional adopters of the proposal should be aware of.
+
+For proposals that add features to the language or standard library,
+consider whether the features require ABI support.  Will adopters need
+a new version of the library or language runtime?  Be conservative: if
+you're hoping to support back-deployment, but you can't guarantee it
+at the time of review, just say that the feature requires a new
+version.
+
+Consider also the impact on library adopters of those features.  Can
+adopting this feature in a library break source or ABI compatibility
+for users of the library?  If a library adopts the feature, can it
+be *un*-adopted later without breaking source or ABI compatibility?
+Will package authors be able to selectively adopt this feature depending
+on the tools version available, or will it require bumping the minimum
+tools version required by the package?
+
+If there are no concerns to raise in this section, leave it in with
+text like "This feature can be freely adopted and un-adopted in source
+code with no deployment constraints and without affecting source or ABI
+compatibility."
+
+## Future directions
+
+Describe any interesting proposals that could build on this proposal
+in the future.  This is especially important when these future
+directions inform the design of the proposal, for example by making
+sure an attribute encodes enough information to be used for other
+purposes.
+
+The rest of the proposal should generally not talk about future
+directions except by referring to this section.  It is important
+not to confuse reviewers about what is covered by this specific
+proposal.  If there's a larger vision that needs to be explained
+in order to understand this proposal, consider starting a discussion
+thread on the forums to capture your broader thoughts.
+
+Avoid making affirmative statements in this section, such as "we
+will" or even "we should".  Describe the proposals neutrally as
+possibilities to be considered in the future.
+
+Consider whether any of these future directions should really just
+be part of the current proposal.  It's important to make focused,
+self-contained proposals that can be incrementally implemented and
+reviewed, but it's also good when proposals feel "complete" rather
+than leaving significant gaps in their design.  For example, when
+[SE-0193](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0193-cross-module-inlining-and-specialization.md)
+introduced the `@inlinable` attribute, it also included the
+`@usableFromInline` attribute so that declarations used in inlinable
+functions didn't have to be `public`.  This was a relatively small
+addition to the proposal which avoided creating a serious usability
+problem for many adopters of `@inlinable`.
+
+## Alternatives considered
+
+Describe alternative approaches to addressing the same problem.
+This is an important part of most proposal documents.  Reviewers
+are often familiar with other approaches prior to review and may
+have reasons to prefer them.  This section is your first opportunity
+to try to convince them that your approach is the right one, and
+even if you don't fully succeed, you can help set the terms of the
+conversation and make the review a much more productive exchange
+of ideas.
+
+You should be fair about other proposals, but you do not have to
+be neutral; after all, you are specifically proposing something
+else.  Describe any advantages these alternatives might have, but
+also be sure to explain the disadvantages that led you to prefer
+the approach in this proposal.
+
+You should update this section during the pitch phase to discuss
+any particularly interesting alternatives raised by the community.
+You do not need to list every idea raised during the pitch, just
+the ones you think raise points that are worth discussing.  Of course,
+if you decide the alternative is more compelling than what's in
+the current proposal, you should change the main proposal; be sure
+to then discuss your previous proposal in this section and explain
+why the new idea is better.
+
+## Acknowledgments
+
+If significant changes or improvements suggested by members of the 
+community were incorporated into the proposal as it developed, take a
+moment here to thank them for their contributions. Swift evolution is a 
+collaborative process, and everyone's input should receive recognition!
+
+Generally, you should not acknowledge anyone who is listed as a
+co-author or as the review manager.
+
+
+[SE-0446]: https://github.com/swiftlang/swift-evolution/proposals/0446-non-escapable.md
+[SE-0447]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0447-span-access-shared-contiguous-storage.md
+[SE-0519]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0519-ref-mutableref-types.md
+[lifetime-dependencies]: https://forums.swift.org/t/experimental-support-for-lifetime-dependencies-in-swift-6-2-and-beyond/78638
+[scope-restrictions]: https://forums.swift.org/t/a-possible-type-based-model-for-scope-restrictions-on-escapable-types/88856
+[single-yield]: https://forums.swift.org/t/pitch-single-yield-functions/90319
+
