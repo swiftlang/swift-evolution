@@ -1,5 +1,11 @@
 # Custom Targets with Build Tool Plugins
 
+* Proposal: [SE-NNNN](NNNN-custom-targets.md)
+* Authors: [Doug Schaefer](https://github.com/dschaefer2)
+* Review Manager: TBD
+* Status: **Draft**
+* Implementation: [swiftlang/swift-package-manager#10789](https://github.com/swiftlang/swift-package-manager/pull/10888)
+
 ## Introduction
 
 This proposal continues with the theme of expanding the capabilities of build tool plugins in support of language interoperability and the pursuit of Swift Everywhere. It introduces the concept of custom targets which are targets in Swift packages whose build is fully defined by the build tool plugins it declares in its plugin usages section. To ensure custom targets can produce a wide variety of build artifacts using reusable plugins, the configuration capabilities of plugins are expanded to allow the specification in the package manifest of settings for plugins, and to allow plugins to contribute settings to the target. With this feature, an exciting new era opens for Swift packages where `swift build` just works without having to wrap Swift builds in alternative build systems.
