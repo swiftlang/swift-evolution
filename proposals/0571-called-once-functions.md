@@ -1,6 +1,6 @@
 # `@once` functions
 
-* Proposal: [SE-NNNN](NNNN-called-once-functions.md)
+* Proposal: [SE-0571](0571-called-once-functions.md)
 * Authors: [Pavel Yaskevich](https://github.com/xedin), [Allan Shortlidge](https://github.com/tshortli)
 * Review Manager: [Ben Cohen](https://github.com/airspeedswift)
 * Status: **Active Review (December 7-17, 2026)**
