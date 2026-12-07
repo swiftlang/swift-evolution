@@ -2,8 +2,8 @@
 
 * Proposal: [SE-NNNN](NNNN-called-once-functions.md)
 * Authors: [Pavel Yaskevich](https://github.com/xedin), [Allan Shortlidge](https://github.com/tshortli)
-* Review Manager: TBD
-* Status: **Awaiting review**
+* Review Manager: [Ben Cohen](https://github.com/airspeedswift)
+* Status: **Active Review (Dec 7 – Dec 17 2026)**
 * Bug: [swiftlang/swift#NNNNN](https://github.com/swiftlang/swift/issues/NNNNN)
 * Experimental Feature Flag: `OnceFunctions`
 * Previous Proposal: Revives [SE-0073](0073-noescape-once.md)
