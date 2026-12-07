@@ -233,7 +233,7 @@ public struct CXXSetting: Sendable {
 }
 
 public enum Command {
-    case buildSettings(
+    case targetInfo(
         cSettings: [CSetting] = [],
         cxxSettings: [CXXSetting] = []
     )
