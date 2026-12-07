@@ -571,13 +571,15 @@ For convenience, the following are true throughout the following:
 
 - The tuple type `(..., X, ...)` is a scope subtype of `(..., Y, ...)`.
 
-- The function type `@... (...) -> X` is a scope subtype of `@... (...) -> Y`.
+- The function type `@... (...) -> X` is a scope subtype of `@... (...) -> Y` (for non-scope-generic function types).
 
-- The function type `@... (..., consuming Y, ...) -> T` is a scope subtype of `@... (..., consuming X, ...) -> T`.
+- The function type `@... (..., consuming Y, ...) -> T` is a scope subtype of `@... (..., consuming X, ...) -> T` (for non-scope-generic function types).
 
-- The function type `@... (..., borrowing<b> Y, ...) -> T` is a scope subtype of `@... (..., borrowing<a> X, ...) -> T`.
+- The function type `@... (..., borrowing<b> Y, ...) -> T` is a scope subtype of `@... (..., borrowing<a> X, ...) -> T` (for non-scope-generic function types).
 
-- The function type `@... (..., inout<b> T0, ...) -> T1` is a scope subtype of `@... (..., inout<a> T0, ...) -> T1`.
+- The function type `@... (..., inout<b> T0, ...) -> T1` is a scope subtype of `@... (..., inout<a> T0, ...) -> T1` (for non-scope-generic function types).
+
+- A scope-generic function type `F0` is a scope subtype of a function type `F1` if there exists a specialization of `F0` that is a scope subtype of an [opaque specialization](#opaque-specializations) of `F1`.
 
 Note that there is no scope subtyping relation for metatypes (`X.Type`).
 
