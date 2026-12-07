@@ -4,7 +4,6 @@
 * Authors: [Pavel Yaskevich](https://github.com/xedin), [Allan Shortlidge](https://github.com/tshortli)
 * Review Manager: [Ben Cohen](https://github.com/airspeedswift)
 * Status: **Active Review (December 7-17, 2026)**
-* Bug: [swiftlang/swift#NNNNN](https://github.com/swiftlang/swift/issues/NNNNN)
 * Experimental Feature Flag: `OnceFunctions`
 * Previous Proposal: Revives [SE-0073](0073-noescape-once.md)
 * Review: ([first pitch](https://forums.swift.org/t/89088)) ([second pitch](https://forums.swift.org/t/90515))
