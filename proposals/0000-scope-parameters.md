@@ -71,6 +71,15 @@ func firstHalf<T>(_ s: Span<T>) -> Span<T> {
 
 ## Detailed design
 
+### Erasure semantics
+
+As a quick note up front, everything in this proposal is designed to be *erased*.
+Scope parameters and arguments have no runtime representation, either on functions or on types.
+As a result, there should be zero dynamic overhead to anything in this proposal.
+Everything is checked and eliminated during compilation.
+
+This does mean that language features that would rely on runtime information, like dynamically checking whether a value would be valid for a longer scope, are permanently unimplementable.
+
 ### Scope parameters
 
 Scope parameters can appear in generic parameter lists, introduced by the new context-sensitive keyword `scope`:
@@ -667,6 +676,7 @@ The Rust documentation plays a neat trick where it talks about lifetimes having 
 Overall, however, we feel that is clearer to sidestep this discussion by avoiding the formal terms outside of these definitions.
 "Narrowability" captures the intuitive direction for both scopes and types.
 
+<a name="scope-subtyping-relation"/>
 #### The scope subtyping relation
 
 The scope subtyping relation is a partial order defined by the transitive closure of the following rules.
@@ -694,12 +704,72 @@ For convenience, the following are true throughout the following:
 
 Note that there is no scope subtyping relation for metatypes (`X.Type`).
 
+### Scope-generic function types
+
+Function types (not just function declarations) may declare scope parameters:
+
+```text
+function-type ::= attributes? generic-parameter-clause? function-type-argument-clause async? throws-clause? -> type
+```
+
+The `generic-parameter-clause` may contain only scope parameters.
+The names in the parameter clause are only in scope within the rest of the `function-type`.
+
+A scope-generic function type `F0` is a subtype of a function type `F1` (and therefore values of type `F0` may be converted to `F1`) if there exists a specialization of `F0` that is a subtype of an [opaque specialization](#opaque-specializations) of `F1`.
+
+Note that this is a slightly different rule from [scope subtyping](#scope-subtyping-relation) because it permits *arbitrary* subtyping conversions on the component types, not just *scope* subtypine conversions.
+General function conversions are permitted to change representations of parameters and results.
+Scope subtyping conversions can apply to a value in the abstract, like the stored elements of arbitrary types, and need to have no impact on representation.
+
+#### Opaque specializations
+
+An *opaque specialization* of a function type is a type that substitutes each of the scope parameters of the type with a *opaque scope*: a new, unique notional scope that is constrained only as specified in the function's scope signature.
+You can think of this as the scope parameters suddenly "becoming real".
+Because the opaque scopes are minimally constrained under the signature, only type operations that would be valid for all possible scope arguments are permitted.
+
+Opaque specializations are a tool used in checking subtyping relationships for scope-generic function values.
+For example, we can use them to prove that it's safe to use a `<scope a, scope b> (Span<a, Int>, Span<b, Int>) -> Bool` as if it were actually a `<scope s> (Span<s, Int>, Span<s, Int>) -> Bool` (that is, that the former is a scope subtype of the second):
+
+1. We first form an opaque specialization of `<scope s> (Span<s, Int>, Span<s, Int>) -> Bool`.
+   Let `_s` be the opaque scope invented for the scope parameter `s`.
+   Then the opaque specialization substitutes `_s` for `s`: `(Span<_s, Int>, Span<_s, Int>) -> Bool`.
+
+2. We then try to find a specialization of `<scope a, scope b> (Span<a, Int>, Span<b, Int>) -> Bool` that is a scope subtype of the opaque specialization.
+   In this case, assigning `_s` to both `a` and `b` will do.
+   This produces the type `(Span<_s, Int>, Span<_s, Int>) -> Bool`, which is exactly the required type.
+
+A non-scope-generic function type is its own opaque specialization.
+
+#### Implications for type checking
+
+There are situations in type checking in which a common type must be found for two expressions.
+This can arise with the ternary operator (`cond ? X : Y`), collection literals (`[X, Y]`), and generic function calls (`X ?? Y`).
+If the expressions naturally have different types, type systems like Swift's with implicit subtyping conversions must look for a type that is a supertype of both expression types.
+Finding a common supertype of two generic function types is a fundamentally difficult problem in type systems, and Swift cannot promise to do so successfully when the types do not match exactly.
+Certain expressions may fail to type-check because of this.
+For example:
+
+```swift
+func takesTwoComparators(condition: Bool,
+       singleFn: <scope s> (Span<s, Int>, Span<s, Int>) -> Bool,
+       doubleFn: <scope a, scope b> (Scope<a, Int>, Span<b, Int>) -> Bool) {
+
+  // In theory, the type of singleFn is a supertype of both of these
+  // types, but finding this would be problematic, so Swift may instead
+  // reject this expression.
+  let fn = condition ? singleFn : doubleFn
+}
+```
+
+Programmers can explicitly coerce functions to specific types with `as` as a workaround.
+
+
 
 
 
 TODO from here
 
-### Scope-generic function types
+### `Scope` type
 
 ### Scope-generic type parameters
 
