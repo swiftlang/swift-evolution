@@ -127,6 +127,15 @@ parameterized existential. Complementary conformance records are emitted for
 the standard library protocols `Equatable`, `Hashable`, and `Comparable`, so
 wrapper equality and hashing resolve witness tables at runtime.
 
+### Requirements mentioning other associated types
+
+Requirements that name associated types other than primary ones are omitted
+from the wrapper: the class is still emitted and remains usable for passing,
+storing, and returning values, but those methods are not callable from C++.
+Associated types expressible positionally are covered by the class template
+wrappers above. This keeps the C++ boundary statically checked, with no
+runtime type checking or per-call boxing at the boundary.
+
 ### `swift::Any`
 
 The bare `swift::_impl::SwiftExistentialType<>` template (aliased as
@@ -241,14 +250,6 @@ Pending design, then the same pattern:
   and a decision on how C++ names the Swift type.
 - Wrappers for `@objc` protocols, with message dispatch in the method
   bodies (payloads already work, as above).
-- Generalized associated types beyond primary associated types: erase
-  associated-type references to `swift::Any` in method signatures instead of
-  omitting those methods, with the thunk resolving associated-type metadata
-  from the witness table and boxing dynamically per call (e.g. `any View`-
-  and `any Publisher`-style protocols). This keeps the non-template wrapper
-  and bare-`any P` import, at the cost of runtime rather than static type
-  checking at the boundary; methods generic over associated types stay
-  omitted. This is the largest item.
 
 Explicitly out of scope: C++14 wrappers (the feature relies on C++17
 templates by design; C++14 translation units keep compiling with the
