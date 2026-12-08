@@ -158,6 +158,18 @@ direct by-value transfer: the SIL bridging layer passes the value straight
 through and never ObjC-bridges it (which is what makes `Any` round-tripping
 sound, since `Any` would otherwise bridge to `id`).
 
+### Objective-C payloads
+
+An Objective-C object can be the payload of a Swift-protocol or `Any`
+wrapper today with no extra machinery: a class instance fits inline in the
+value buffer, and the witness table for the Swift protocol conformance holds
+thunks that message-send underneath. Calling a method from C++ on such a
+wrapper dispatches through the witness table into `objc_msgSend`
+transparently. What remains future work is the reverse: a wrapper *for* an
+`@objc` protocol itself, whose method bodies would message-send directly
+instead of going through Swift witness tables. Pure-ObjC existentials keep
+their existing behavior through `id` regardless.
+
 ### Representability summary
 
 | Swift type | C++ spelling | Notes |
@@ -169,7 +181,8 @@ sound, since `Any` would otherwise bridge to `id`).
 | `any A & B` (class-bound, superclass, error) | — | unrepresentable |
 | PAT specializations | template specialization | primary associated types only |
 | `Any` | `const swift::Any&` / `swift::Any` | struct/metatype/error payloads |
-| `any Error`, metatype types, `@objc` existentials | — | future work |
+| `any Error`, metatype types | — | values already travel as `Any` payloads |
+| `any P` (`@objc` P) | — | wrappers are future work; `id` path unchanged |
 
 ## Source compatibility
 
@@ -199,13 +212,48 @@ wrappers.
 
 ## Future directions
 
-- Implicit subset conversions from composition wrappers to member wrappers.
-- Class-bound, superclass-constrained, and marker-member compositions.
-- Generalized protocols with associated types beyond primary associated
-  types, and broader standard library conformance coverage.
-- `any Error` as a static type and `NSError` reverse bridging (error values
-  already travel as `Any` payloads).
-- Metatype types (`any P.Type`) and `@objc` protocol existentials.
+The following are planned follow-ups. The first group extends the machinery
+in this proposal directly; the second group needs its design worked out
+first, then fits the same emission plus round-trip pattern.
+
+Direct extensions:
+
+- Class-bound compositions: derive the `AnyAAndB` wrapper from the class
+  base instead of the opaque base, on both the emission and import sides.
+- Marker-member and single-survivor compositions: emit the surviving
+  single-protocol wrapper plus tags instead of rejecting.
+- Further standard library conformances, following the
+  Equatable/Hashable/Comparable records.
+- Subset conversions from composition wrappers to member wrappers,
+  header-only; the remaining choice is implicit versus explicit conversion.
+- Marker construction in C++: a factory API for the currently
+  tag-only marker wrappers.
+
+Pending design, then the same pattern:
+
+- `any Error` as a static type with its special layout, plus `NSError`
+  reverse bridging (error values already travel as `Any` payloads).
+- Metatype types (`any P.Type`): a metatype-layout container plus a story
+  for boxing type objects (metatype values already travel as payloads).
+- Superclass compositions (`any C & P`): accounting for the superclass
+  constraint on both sides.
+- Constructing existentials from C++ values: a metadata-driven boxing API
+  and a decision on how C++ names the Swift type.
+- Wrappers for `@objc` protocols, with message dispatch in the method
+  bodies (payloads already work, as above).
+- Generalized associated types beyond primary associated types: template
+  wrappers parameterized over every associated type (e.g. `AnyGraph<Node,
+  Edge>` for `any View`-, `any Publisher`-, and `any TopLevelEncoder`-style
+  protocols), with associated-type witnesses resolved at runtime per payload
+  value and same-type constraints rebuilt on import. This is the largest
+  item: unlike primary associated types, most of these constraints cannot be
+  named positionally in Swift source, and conformance lookup stops being
+  enumerable at emission.
+
+Explicitly out of scope: C++14 wrappers (the feature relies on C++17
+templates by design; C++14 translation units keep compiling with the
+wrappers gated out) and copies of non-copyable payloads (correctly
+impossible; moves already transfer).
 
 ## Alternatives considered
 
