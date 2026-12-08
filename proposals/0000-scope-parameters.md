@@ -142,6 +142,7 @@ In the second form (`scope id`), the `identifier` must resolve to a value parame
 The type of the variable (after [scope argument inference](#scope-argument-inference)) must depend on a unique non-`immortal` scope.
 The scope argument refers to this scope.
 The scope must not be [flow-sensitive](#flow-sensitive-scope-arguments).
+The variable may not have non-`@escaping` function type; this a future-proofing restriction to allow changes to how such types are modeled in the future.
 
 In the third form (`scope &id`), the `identifier` must resolve to a value parameter that is either `borrowing` or `inout`.
 This includes `self` in `nonmutating` or `mutating` methods, as well as parameters that are implicitly `borrowing`.
@@ -485,6 +486,116 @@ struct Pair<scope inner, scope outer> where inner <= outer {}
 func use(pair: Pair) {}
 ```
 
+### Scope parameters and escapability
+
+This proposal replaces the existing rule for how type declarations interact with the [suppressible `Escapable` protocol][SE-0446].
+Existing declarations are reinterpreted under the new rule in a way that should largely be source compatible, with some novel restrictions and capabilities.
+The new rule is:
+
+> A type conforms to `Escapable` if and only if it contains no *open* scope references after scope argument inference.
+
+References to the `immortal` scope are not considered "open" in this sense, so a a fully `immortal` application of a type is always `Escapable`.
+
+For example:
+
+```swift
+// This is Escapable because the scope argument is immortal.
+Span<immortal, Int>
+
+// This is ~Escapable because the scope argument is not immortal.
+Span<s, Int>
+
+// The rule applies recursively within tuple elements.
+(Span<immortal, Int>, Span<immortal, Int>)    // Escapable
+(Span<s, Int>, Span<immortal, Int>)           // ~Escapable
+(Span<immortal, Int>, Span<s, Int>)           // ~Escapable
+
+// The rule applies recursively within generic arguments.
+Array<Span<immortal, Int>>                    // Escapable
+Array<Span<s, Int>>                           // ~Escapable
+
+// Nested types must be fully applied to immortal at all levels.
+Outer<immortal>.Inner<immortal>               // Escapable
+Outer<s>.Inner<immortal>                      // ~Escapable
+Outer<immortal>.Inner<s>                      // ~Escapable
+
+// Function types that abstract over a scope parameter are Escapable.
+<scope s> (Span<s, Int>) -> Bool              // Escapable
+
+// Function types that refer to scope parameters from the enclosing
+// context are not.
+(Span<s, Int>) -> Bool                        // ~Escapable
+```
+
+Note that Swift's existing support for non-escaping function parameters has not yet been unified with its general support for non-escapable values.
+These parameters have restrictions that go beyond simple escapability.
+If they are unified at some point, their types will gain a (typically inferred) scope argument reflecting their scope restriction, making them fit into this rule.
+
+Under the new rule, it is no longer necessary for types to explicitly declare conformances to `Escapable` or `~Escapable`.
+For source compatiblity, types that do declare these constraints are implicitly interpreted under this proposal's language model as follows:
+
+- A type without explicit scope parameters that is unconditionally `~Escapable` has a single implicit scope parameter named `selfScope`.
+
+It is an error if a type declares a conditional conformance to `Escapable` that is not conditioned on all of its `~Escapable` generic parameters being `Escapable`, or that has other conditions.
+
+It is an error if a type with scope parameters declares a conditional conformance to `Escapable`.
+
+For example:
+
+```swift
+// This is unconditionally ~Escapable, so it is interpreted as:
+//   struct MySpan1<scope selfScope, T> {}
+//
+// MySpan1<immortal, Int> is Escapable. Applications where the scope
+// parameter is non-immortal are ~Escapable.
+struct MySpan1<T>: ~Escapable {}
+
+// This is also unconditionally ~Escapable, so it is interpreted as:
+//   struct MySpan2<scope selfScope, T> {}
+//
+// MySpan2<immortal, Ref<immortal, Int>> is Escapable. Applications
+// where either the scope parameter is non-immortal or the type
+// parameter is not Escapable are ~Escapable.
+struct MySpan2<T: ~Escapable>: ~Escapable {}
+
+// This is only conditionally Escapable, so it does not gain an
+// implicit selfScope parameter. The conformance declaration is now
+// redundant with the parameter structure, but it's harmless.
+//
+// Applications of MyArray are Escapable if and only if
+// T is Escapable, exactly as they were prior to this proposal.
+struct MyArray<T: ~Escapable>: ~Escapable {}
+extension MyArray: Escapable where T: Escapable {}
+
+// The conditional conformance does not cover all of the ~Escapable
+// parameters, so this is an error.
+struct MyDictionary<K: ~Escapable, V: ~Escapable>: ~Escapable {}
+extension MyDictionary: Escapable where V: Escapable {}
+
+// The unconditional conformance to ~Escapable is redundant with
+// the scope parameter, but it's harmless.
+//
+// MyNewSpan1<immortal, Int> is still Escapable.
+struct MyNewSpan1<scope s, T>: ~Escapable {}
+
+// Types with scope parameters may not declare conditional conformances
+// to Escapable, so this is an error.
+struct MyNewSpan2<scope s, T>: ~Escapable {}
+extension MyNewSpan2: Escapable where T: Escapable {}
+```
+
+#### Consequences for type-checking
+
+The rule that types are `Escapable` when applied to `immortal` arguments interacts poorly with Swift's statement-by-statement type-checking rules.
+The type checker does always not have enough information to check whether all of the scope arguments in a type are `immortal`.
+Doing so may require flow-sensitive analysis, both within and outside of the current expression.
+There are simple cases where it could do a reasonable job, but there are only slightly less simple cases where it would be tricky.
+The influence of overloading can theoretically even introduce paradoxes.
+
+In general, we do not feel that overloading based on the escapability of a type is a good idea.
+We propose to dodge the problem by saying that all types are considered to conform to `Escapable` during type-checking.
+If a conformance to `Escapable` is actually required by the type-checked expression, it will be validated by the lifetime-checking analysis in a proper, flow-sensitive way.
+
 ### Scope subtyping
 
 Consider a type like `Span`.
@@ -587,8 +698,6 @@ Note that there is no scope subtyping relation for metatypes (`X.Type`).
 
 
 TODO from here
-
-### Scope parameters and escapability
 
 ### Scope-generic function types
 
@@ -791,7 +900,7 @@ Generally, you should not acknowledge anyone who is listed as a
 co-author or as the review manager.
 
 
-[SE-0446]: https://github.com/swiftlang/swift-evolution/proposals/0446-non-escapable.md
+[SE-0446]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0446-non-escapable.md
 [SE-0447]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0447-span-access-shared-contiguous-storage.md
 [SE-0519]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0519-ref-mutableref-types.md
 [lifetime-dependencies]: https://forums.swift.org/t/experimental-support-for-lifetime-dependencies-in-swift-6-2-and-beyond/78638
