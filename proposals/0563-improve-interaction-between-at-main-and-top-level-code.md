@@ -3,7 +3,7 @@
 * Proposal: [SE-0563](0563-improve-interaction-between-at-main-and-top-level-code.md)
 * Authors: [Owen Voorhees](https://github.com/owenv)
 * Review Manager: [Holly Borla](https://github.com/hborla)
-* Status: **Accepted**
+* Status: **Implemented (Swift Next)**
 * Implementation: [PR-91761](https://github.com/swiftlang/swift/pull/91761)
 * Review: ([pitch](https://forums.swift.org/t/pitch-improve-interaction-between-main-and-top-level-code/89259)) ([review](https://forums.swift.org/t/se-0563-improve-interaction-between-main-and-top-level-code/90434)) ([acceptance](https://forums.swift.org/t/accepted-se-0563-improve-interaction-between-main-and-top-level-code/91295))
 
