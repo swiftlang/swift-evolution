@@ -1,9 +1,9 @@
 # Dynamic Casting of Noncopyable Values
 
-* Proposal: [SE-NNNN](NNNN-dynamic-casting-of-noncopyable-values.md)
+* Proposal: [SE-0572](0572-dynamic-casting-of-noncopyable-values.md)
 * Authors: [Tim Kientzle](https://github.com/tbkka)
-* Review Manager: TBD
-* Status: **Awaiting review**
+* Review Manager: [Doug Gregor](https://github.com/DougGregor/)
+* Status: **Active review (December 8...15, 2026)**
 * Implementation: [swiftlang/swift#93155](https://github.com/swiftlang/swift/pull/93155), [swiftlang/swift#93486](https://github.com/swiftlang/swift/pull/93486), [swiftlang/swift#93545](https://github.com/swiftlang/swift/pull/93545), [swiftlang/swift#93612](https://github.com/swiftlang/swift/pull/93612), [swiftlang/swift#93627](https://github.com/swiftlang/swift/pull/93627), [swiftlang/swift#93699](https://github.com/swiftlang/swift/pull/93699), [swiftlang/swift#93702](https://github.com/swiftlang/swift/pull/93702)
 * Experimental Feature Flag: `NoncopyableCasting`
 * Review: ([pitch](https://forums.swift.org/t/noncopyable-existentials-and-casting/90306))
