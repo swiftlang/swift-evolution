@@ -56,7 +56,7 @@ Note the use of the scope *parameter* as a scope *argument* in the parameter and
 This specific function can be written more concisely using the `scope` operator on a parameter reference:
 
 ```swift
-func firstHalf<T>(_ s: Span<T>) -> Span<scope(s), T> {
+func firstHalf<T>(_ s: Span<T>) -> Span<scope s, T> {
   ...
 }
 ```
@@ -260,7 +260,7 @@ See the section on [scope-generic function types](#scope-generic-function-types)
 
 #### Yield scope inference
 
-If the placeholder is in the [yield clause][single-yield] of the innermost function type that it is part of, it is replaced with `scope(yield)`.
+If the placeholder is in the [yield clause][single-yield] of the innermost function type that it is part of, it is replaced with `scope yield`.
 
 #### Result scope inference
 
