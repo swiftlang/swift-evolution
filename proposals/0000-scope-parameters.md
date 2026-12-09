@@ -137,23 +137,32 @@ Scope arguments may appear in a generic argument list.
 
 ```text
 generic-argument ::= scope-argument
-scope-argument ::= identifier
-scope-argument ::= 'scope' identifier
-scope-argument ::= 'scope' '&' identifier
-scope-argument ::= 'scope' 'yield'
-scope-argument ::= 'scope' '_'
+scope-argument ::= primary-scope-argument
+scope-argument ::= primary-scope-argument '^' scope-argument
+primary-scope-argument ::= identifier
+primary-scope-argument ::= 'scope' scope-operator-operand
+primary-scope-argument ::= 'scope' '(' scope-operator-operand ')'
+scope-operator-operand ::= identifier
+scope-operator-operand ::= '&' identifier
+scope-operator-operand ::= 'yield'
+scope-operator-operand ::= '_'
 ```
 
-In the first form (`id`), the `identifier` must resolve to a scope parameter.
+Essentially, there are several base forms of scope reference, and then those base ways can be combined with the `^` intersection opeerator.
+
+In the first form (`x`), the `identifier` must resolve to a scope parameter.
 The scope argument refers to the scope to which this scope parameter is bound.
 
-In the second form (`scope id`), the `identifier` must resolve to a value parameter or local variable.
+All the other forms require the use of the `scope` operator.
+The `scope` operator may be used with or without parentheses.
+
+In the second form (`scope x`), the `identifier` must resolve to a value parameter or local variable.
 The type of the variable (after [scope argument inference](#scope-argument-inference)) must depend on a unique non-`immortal` scope.
 The scope argument refers to this scope.
 The scope must not be [flow-sensitive](#flow-sensitive-scope-arguments).
 The variable may not have non-`@escaping` function type; this is a future-proofing restriction to allow changes to how such types are modeled in the future.
 
-In the third form (`scope &id`), the `identifier` must resolve to a value parameter that is either `borrowing` or `inout`.
+In the third form (`scope &x`), the `identifier` must resolve to a value parameter that is either `borrowing` or `inout`.
 This includes `self` in `nonmutating` or `mutating` methods, as well as parameters that are implicitly `borrowing`.
 The scope argument refers to the [access scope](#parameter-access-scopes) of this parameter.
 
@@ -162,6 +171,8 @@ The scope argument refers to the scope of the yield, which begins when the corou
 
 In the fifth form (`scope _`), the scope argument is a placeholder.
 The scope argument is [inferred from context](#scope-argument-inference) exactly as if nothing were written.
+
+An intersection of scopes identifies a notional scope that is outlasted by all of the intersected scopes.
 
 Any scope arguments in a generic argument list must be a prefix of the overall list.
 If a generic argument list contains any scope arguments, the type to which the arguments are applied must be declared with a generic parameter list with an equal number of scope parameters.
