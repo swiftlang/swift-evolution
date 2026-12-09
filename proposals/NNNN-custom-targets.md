@@ -8,20 +8,20 @@
 
 ## Introduction
 
-This proposal continues with the theme of expanding the capabilities of build tool plugins in support of language interoperability and the pursuit of Swift Everywhere. It introduces the concept of custom targets which are targets in Swift packages whose build is fully defined by the build tool plugins it declares in its plugin usages section. To ensure custom targets can produce a wide variety of build artifacts using reusable plugins, the configuration capabilities of plugins are expanded to allow the specification in the package manifest of settings for plugins, and to allow plugins to contribute settings to the target. With this feature, an exciting new era opens for Swift packages where `swift build` just works without having to wrap Swift builds in alternative build systems.
+This proposal continues with the theme of expanding the capabilities of build tool plugins in support of language interoperability and in the pursuit of Swift Everywhere. It introduces the concept of custom targets which are targets in Swift packages whose build is fully defined by the build tool plugin usages of the target. To ensure custom targets can produce a wide variety of build artifacts using reusable plugins, the package manifest is expanded to allow the specification of settings for plugins, and the package plugin API is expanded to allow plugins to contribute settings to the target. This feature will assist in the creation of an ecosystem of Swift packages distributing advanced plugins that greatly expand the capabilities of Swift package builds.
 
 ## Motivation
 
-To illustrate the experience we’re hoping to achieve, we turn to the example introduced in https://forums.swift.org/t/pitch-swiftpm-plugin-support-for-multi-language-code-generation/90869. The objective of this example is to integrate the collection of SDL C libraries to produce a cross-platform application from source. To achieve this, we’d like to create three build tool plugins:
+To illustrate the experience we’re hoping to achieve, we turn to the example introduced in https://forums.swift.org/t/pitch-swiftpm-plugin-support-for-multi-language-code-generation/90869. The objective of this example is to integrate the build for the collection of SDL C libraries to produce a cross-platform application. To achieve this, there are three build tool plugins:
 
 1. A plugin that builds the SDL libraries using CMake and integrates the header files and libraries into the Swift package graph.
-2. A plugin that addresses OpaquePointers that result from the Swift interface generation from the SDL header files by code generating wrapper types and API notes to ensure the interface to SDL uses those types.
-3. A plugin that runs when the SDL application is built using the Android Swift SDK to produce an APK that can be installed onto an Android device.
+2. A plugin that improves the type safety of OpaquePointers that result from the Swift interface generation from the SDL header files by code generating wrapper types and API notes to ensure the interface to SDL uses those types.
+3. A plugin that runs when the SDL application is built using the Android Swift SDK to gather the build artifacts for that application and produce an APK that can be installed onto an Android device.
 
 These plugins open up three major capabilities for Swift packages.
 
 - The ability for SwiftPM to call out to external build systems and have their build artifacts used in Swift package builds.
-- The ability for plugins to know more about the Swift build settings while maintaining independence from the build in the same manner as the package manifest.
+- The ability for plugins to know more about the Swift build settings and to contribute settings back to the package model.
 - The ability for SwiftPM to produce almost any build artifact by integrating the tools that produce those artifacts into the Swift build.
 
 The objective is to provide these capabilities by introduce a small set of additions to the package manifest and package plugin APIs.
@@ -32,7 +32,7 @@ Let’s dig into the details of the solution by looking at the proposed package 
 
 ### The SDL custom target
 
-The SDL library is represented using the proposed `custom` target.
+The SDL library is represented using the proposed `custom` target. This is a new case in the `TargetType` enum.
 
 ```swift
     targets: [
@@ -54,11 +54,11 @@ The SDL library is represented using the proposed `custom` target.
             ]
 ```
 
-The custom target type instructs SwiftPM not to try and find sources and resources. It is assumed everything the build for the target comes from the directory specified in the `path` setting. In this initial proposal, it is assume that the files needed to build the target are in that path inside the package root made available using a git submodule or vendor into the package.
+The custom target type instructs SwiftPM not to try and find sources and resources for the target. All files needed to build the target come from the directory specified in the `path` setting. In this initial proposal, it is assumed that that directory is inside the package root made available using a git submodule or vendored into the package.
 
 The build settings, in this case linker settings, on the target are treated as with the other targets. They can have a usage which specified how those settings are propagated to other targets in the graph. In this case we specify the resulting SDL3 library and any other libraries and frameworks that it depends on.
 
-The build for this target is fully driven by the set of plugins listed in the `plugins` section, called plugin usages in SwiftPM. Since these plugins have complex behaviours themselves, it becomes even more important that they be configurable. To provide the best ergonomics those plugins should be configurable from the package manifest itself as a clause in the plugin usage. In our example there are three settings that the `CMakeBuilderPlugin` knows about:
+The build for this target is fully driven by the set of plugins listed in the `plugins` section, called plugin usages in SwiftPM. Since these plugins have complex behaviours themselves, it becomes even more important that they be easily configurable from the package manifest for each target they are used. In our example there are three settings that the `CMakeBuilderPlugin` knows about. Each plugin setting specifies a name that is part of the plugin’s API. The values are one ore more strings and can be made conditional similar to build settings on the target:
 
 ```swift
             plugins: [
@@ -183,7 +183,7 @@ To support passing build arguments other the plugin tools that run the commands,
                 executable: toolchainGen.url,
                 arguments: [
                     "--toolchain-file", toolchainFile.path,
-                    "--triple", "$(TRIPLE)",
+                    "--triple", BuildVariable.triple,
                 ],
                 environment: environment,
                 outputFiles: [toolchainFile],
@@ -191,13 +191,15 @@ To support passing build arguments other the plugin tools that run the commands,
             ),
 ```
 
-Build variables are denoted by the dollar sign with the name of the variable in parentheses, `$(TRIPLE)`. These variables are replaced by the build system to the real values for the given build request. Build variables can be used in the argument strings, as well as in the URLs for input and output files. For example the install directory used above is specified as:
+Build variables are implemented by a string fragment beginning with a dollar sign with the name of the variable in parentheses, `$(TRIPLE)`. These variables are replaced by the build system to the real values for the given build request. To help ensure type safety, a wrapper struct `BuildVariable` is provided with static variables that map to the strings, e.g. `BuildVariable.triple`.
+
+Build variables can be used in the argument strings, as well as in the URLs for input and output files. For example the install directory used above is specified as:
 
 ```swift
-        let installDir = context.pluginWorkDirectoryURL.appending(path: "install-$(CONFIGURATION)$(PLATFORM)")
+        let installDir = context.pluginWorkDirectoryURL.appending(path: "install-\(BuildVariable.configuration)-\(BuildVariable.triple)")
 ```
 
-The CMakeBuilderPlugin doesn’t track the source files that feed into the CMake build phase. It leaves that to the underlying build system such as Ninja. As such, this command always needs to run. A property `alwaysOutOfDate` is added to the build command to specify it always needs to run. Ninja in particular is very fast at calculating the incremental build.
+The CMakeBuilderPlugin doesn’t track the source files that feed into the CMake build phase. It leaves that to the underlying build system such as Ninja. As such, this command always needs to run. A property `alwaysOutOfDate` is added to the build command to specify it always needs to run. When Ninja is used with CMake, for example, it is very fast at calculating the incremental build so there is usually little cost to running it all the time.
 
 ```swift
             .buildCommand(
@@ -218,7 +220,7 @@ The Swift interface generator for C interop seeks to add type safety for C opaqu
 
 The generator parses the C headers for the library we’re binding to as well as running the Swift interface generator to see what it would generate. Both of those need to know more about the build so make use of a few more build variables. The complete list is in the detailed design section.
 
-For the swift Generator to parse the C header files for the library, it needs to know the header path to find them. To assist with that and to give more access to the build settings for a target, the `cSettings`, `cxxSettings`, and `linkerSettings` are added to the Target definition in the Plugin API. To be consistent, those entries are also in the `targetInfo` command so plugins can both read and add to these settings. `swiftSettings` are left to future directions.
+For the swift Generator to parse the C header files for the library, it needs to know the header path to find them. As the multi-language code generation feature added the ability for plugins to add to the header path of the target, access to those settings is given to the plugin by adding them to the `Target` API.
 
 ### APK builder plugin
 
@@ -230,11 +232,17 @@ This section gathers all the additions mentioned above to describe the changes t
 
 ### Package manifest changes
 
-Plugin manifest changes are made to add in support for custom targets and plugin settings.
+Plugin manifest changes are made to add support for custom targets and plugin settings.
 
-Adds a new case to the `Target.TargetType` enum for `custom` representing the custom target.
+A new case is added to the `Target.TargetType` enum for `custom` representing the custom target.
 
-Adds a static function to handle the subset of Target parameters specific to the custom target. Of note, there is no sources list. The path field points at the root directory of the files needed by the plugins.
+```swift
+public final class Target {
+    public enum TargetType: String {
+        case custom
+```
+
+A static function is added to handle the subset of Target parameters specific to the custom target. Of note, there is no sources list. The path field points at the root directory of the files needed by the plugins.
 
 ```swift
     static func custom(
@@ -249,7 +257,7 @@ Adds a static function to handle the subset of Target parameters specific to the
     ) -> Target {
 ```
 
-Adds a struct to represent plugin settings. The settings have a name that is known to the plugin. The settings values are a string array. Build setting conditions can be applied to the plugin settings in the same way as build settings on the target.
+A struct is added to represent plugin settings. The settings have a name that is in the API of the plugin. The settings values are a string array. Build setting conditions can be applied to the plugin settings in the same way as build settings on the target.
 
 ```swift
     struct PluginSetting {
@@ -262,7 +270,7 @@ Adds a struct to represent plugin settings. The settings have a name that is kno
     }
 ```
 
-Adds a case to the PluginUsage enum to cover the case where settings are added to a plugin usage. This simplifies backwards compatibility allowing the new enum to be give an availability package description version.
+A case to the PluginUsage enum is added to cover the case where settings are added to a plugin usage. This simplifies backwards compatibility allowing the new enum to be give an availability package description version.
 
 ```swift
     public enum PluginUsage {
@@ -275,7 +283,7 @@ Adds a case to the PluginUsage enum to cover the case where settings are added t
 
 ### Plugin API changes
 
-Adds a struct to represent a build product. This is a file from the plugin output directory that is to be copied by the build system to the build products directory to be made available to consuming targets. The subdirectory specifies a relative path inside that directory. The build product can also be made conditional as with other build settings.
+A struct is added to represent a build product. This is a file from the plugin output directory that is to be copied by the build system to the build products directory to be made available to consuming targets. The subdirectory specifies a relative path inside that directory. The build product can also be made conditional as with other build settings.
 
 ```swift
 struct BuildProduct: Sendable {
@@ -287,7 +295,7 @@ struct BuildProduct: Sendable {
 }
 ```
 
-Adds a struct for target settings. These are only available in the plugin API and currently do not add to the package manifest API.
+A struct is added for target settings. These are only available in the plugin API and currently do not add to the package manifest API. The allows plugins to add metadata to the target that can be consumed by other plugins.
 
 ```swift
 struct TargetSetting: Sendable {
@@ -310,7 +318,7 @@ protocol Target {
 }
 ```
 
-A new implementation of the Target protocol is added for custom targets.
+A new concrete implementation of the Target protocol is added for custom targets.
 
 ```swift
 struct CustomTarget: Target {
@@ -324,7 +332,7 @@ struct CustomTarget: Target {
 }
 ```
 
-Adds a struct to represent a command condition to be applied to build commands. This currently only supports a list of platforms.
+A struct is added to represent a command condition to be applied to build commands. This currently only supports a list of platforms.
 
 ```swift
 struct CommandCondition: Sendable {
@@ -350,7 +358,7 @@ extension Command {
     ) -> Command {
 ```
 
-The target info command is extended to add in the target settings and build products that are to be added for the target.
+The target info command is extended to add in the target settings and build products produced by the plugin for the target.
 
 ```swift
 extension Command {
@@ -362,7 +370,7 @@ extension Command {
     )
 ```
 
-The `PluginSettings` struct from the package manifest is made available in the plugin API.
+The `PluginSettings` struct from the package manifest is made available in the plugin API. These values are passed unchanged to the plugin invocation.
 
 ```swift
 struct PluginSetting {
@@ -375,7 +383,7 @@ struct PluginSetting {
 }
 ```
 
-A new function is added to the `BuildToolPlugin` protocol to pass the plugin settings for this plugin usage to the plugin.
+A new function is added to the `BuildToolPlugin` protocol to provide access to the plugin settings for the usage of this plugin on the specified target.
 
 ```swift
 public protocol BuildToolPlugin: Plugin {
@@ -393,27 +401,66 @@ The original `createBuildCommands` function remains for backwards compatibility 
 Built variables are string fragments available in build command arguments and input and output files. The are denoted by a dollar sign followed by the name of the variable in parentheses, e.g. `”$(TRIPLE)”`. A collection of them is made available and it is expected over time, others may be added in future proposals. They are resolved by the build system dependent on the current build request.
 
 - **CONFIGURATION**: The build configuration.
-- **PLATFORM**: The platform.
 - **TRIPLE**: The compiler triple.
-- **TOOLCHAIN_DIR**: The directory where the Swift toolchain is located.
 - **SDKROOT**: The directory where the SDK is located. This holds for both Apple SDKs and Swift SDKs.
-- **SYSROOT**: The directory where the sysroot, i.e. the base include and library files, is located.
+- **SYSROOT**: The directory where the sysroot, i.e. the base platform include and library files, are located.
 - **CLANG_RESOURCE_DIR**: The directory where compiler runtime files are located.
 - **SWIFT_RESOURCE_DIR**: The directory where the Swift standard library is located.
 - **PRODUCTS_DIR**: The directory where build products are placed.
 
-If a variable is unrecognized, a warning diagnostic is presented and the variable is replaced with an empty string.
+If a variable is unrecognized, an error diagnostic is presented and the build fails. If a variable is recognized but has an empty value, that value is replaced by the word `none`. This ensures when passed as an argument to a command that the string is always guaranteed to be non-empty.
+
+To help ensure the correct variable names are use in plugins, a struct `BuildVariable` is added to make them more type safe. As well static variables are added in extensions to String and URL to make then available using the dot notation, e.g. `.triple`.
+
+```swift
+public struct BuildVariable: CustomStringConvertible {
+    public let description: String
+
+    public static let configuration: BuildVariable = .init(description: "$(CONFIGURATION)")
+    public static let triple: BuildVariable = .init(description: "$(TRIPLE)")
+    public static let sdkroot: BuildVariable = .init(description: "$(SDKROOT)")
+    public static let sysroot: BuildVariable = .init(description: "$(SYSROOT)")
+    public static let clangResourceDir: BuildVariable = .init(description: "$(CLANG_RESOURCE_DIR)")
+    public static let swiftResourceDir: BuildVariable = .init(description: "$(SWIFT_RESOURCE_DIR)")
+    public static let buildProductsDir: BuildVariable = .init(description: "$(BUILD_PRODUCTS_DIR)")
+}
+
+extension String {
+    public static let configuration: String = BuildVariable.configuration.description
+    public static let triple: String = BuildVariable.triple.description
+}
+
+extension URL {
+    public static let sdkroot = URL(string: "file:///\(BuildVariable.sdkroot)")!
+    public static let sysroot = URL(string: "file:///\(BuildVariable.sysroot)")!
+    public static let clangResourceDir = URL(string: "file:///\(BuildVariable.clangResourceDir)")!
+    public static let swiftResourceDir = URL(string: "file:///\(BuildVariable.swiftResourceDir)")!
+    public static let buildProductsDir = URL(string: "file:///\(BuildVariable.buildProductsDir)")!
+}
+```
 
 ### Behavior changes
 
-With the addition of plugin generated settings being added to the Target definition in plugins, it is now required that the plugins be invoked in topological order to ensure these settings are available.
+With the addition of plugin-generated settings being added to the Target definition in plugins, it is now required that the plugins be invoked in topological order to ensure these settings are available. Previously the order was not specified.
+
+## Security
+
+Adding power to Swift build tool plugins does make securing these tools even more important. In particular, in sandboxed environments, build plugin tools continue to only allow writes to the plugin output directory. To support allowing plugins to add files to the build products directory, this proposal adds the `BuildProduct` feature which allows plugins to list files in it’s output directory to be copied over to the build products directory, however SwiftPM is the subsystem that will do that copy after checks to ensure that these copies do not overwrite files that would be added by other targets and plugins.
+
+## Impact on existing packages
+
+The definitions added to the package manifest and package plugin APIs have availability annotations to ensure they only compile when using the supported version of the Swift toolchain.
+
+## Alternatives considered
+
+At one point we had considered modelling libraries such as SDL as an *external package*. This would allow a consuming package to specify what the package manifest for that package would be if someone had provided on directly in the source. That however did add too much complexity to how that manifest was specified and how that package ended up being managed in Swift package resolution. It proved much cleaner to treat those libraries as custom targets.
 
 ## Future directions
 
 Support url and checksum for custom targets and have SwiftPM download and verify a source distribution file for the target. If the path field of the target is set, it is used as a relative path in the package where to extract the distribution file. That directory must not have any existing files in it before the extraction. If the target path is not set, the distribution file is extracted into the scratch directory and the path for the target is internally set to the resulting location.
 
-Add linker and Swift settings to the target info and target definition in the plugin API. It would be more complete to add them now.
+The current plugin API for targets provides build settings for the current build. However plugins need to be able to run independent of the build. That is why this proposal provides for setting conditions in plugins similar to the package manifest. Plugins should have full access to the build settings for targets they have access to. Currently this proposal limits that to just header search paths as needed by code parsers and generators. This should be expanded to all C, C++, Swift, and linker settings in a future proposal.
 
-Deprecate the existing header and library fields on the plugin API Target structs. Proper setting of these require knowledge of the build requests which the plugin invocation will not have access to in the future.
+Plugin setting are simple name/value pairs along with a build setting condition. In the future, a method for plugins to add Swift definitions to make these more type safe is highly desirable. This would make them equivalent to the build settings on targets. It is not clear at the moment how such definitions could be added to the compile of package manifests since the manifests need to be compiled to find dependencies which would then offer up these definitions. It would require a two pass compilation of the manifest or a breaking of it into multiple files.
 
-Add static variable definitions for the strings and URLs referred to by the build variables to improve ergonomics. This may be added to this proposal once we’re firm on what build variables we need.
+Command conditions are currently only for platform conditions. This should be expanded to support build configurations as well to match up with build setting conditions.
