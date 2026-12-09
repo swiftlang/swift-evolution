@@ -120,16 +120,16 @@ A `>=` constraint states that the scope on the left cannot end before the scope 
 A scope constraint may not be written explicitly in terms of the `immortal` scope.
 (Every scope is outlived by the `immortal` scope, and a scope that must outlive the `immortal` scope must be the `immortal` scope itself.)
 
-A declaration may have additional additional scope constraints inferred from its signature.
+A declaration may have additional scope constraints inferred from its signature.
 See [scope constraint inference](#scope-constraint-inference).
 
 ### Scope signatures
 
-The *scope signature* of a declaration is its list of scope parameters (including those inferrred by scope argument inference) and its set of scope constraints (including those inferred by scope constraint inference).
+The *scope signature* of a declaration is its list of scope parameters (including those inferred by scope argument inference) and its set of scope constraints (including those inferred by scope constraint inference).
 
 A declaration's scope signature is largely independent of its generic signature.
 They are written in the same list for syntax reasons, not because they are inherently tied together.
-A declaration with only scope parameters is not considered "generic" for the purposes of most existing language rules, such the rule that forbids generic types from having `static` stored properties.
+A declaration with only scope parameters is not considered "generic" for the purposes of most existing language rules, such as the rule that forbids generic types from having `static` stored properties.
 
 ### Scope arguments
 
@@ -151,7 +151,7 @@ In the second form (`scope id`), the `identifier` must resolve to a value parame
 The type of the variable (after [scope argument inference](#scope-argument-inference)) must depend on a unique non-`immortal` scope.
 The scope argument refers to this scope.
 The scope must not be [flow-sensitive](#flow-sensitive-scope-arguments).
-The variable may not have non-`@escaping` function type; this a future-proofing restriction to allow changes to how such types are modeled in the future.
+The variable may not have non-`@escaping` function type; this is a future-proofing restriction to allow changes to how such types are modeled in the future.
 
 In the third form (`scope &id`), the `identifier` must resolve to a value parameter that is either `borrowing` or `inout`.
 This includes `self` in `nonmutating` or `mutating` methods, as well as parameters that are implicitly `borrowing`.
@@ -186,7 +186,7 @@ The consumption operation never outlasts the call.
 
 ### Immortal scope
 
-The special identifier `immortal` identifies to a scope that never ends within the observation of the program.
+The special identifier `immortal` identifies a scope that never ends within the observation of the program.
 
 `immortal` is not a special case in the grammar.
 It is resolved by name lookup like a declaration in the top level of the `Swift` module and therefore can be shadowed both by other modules and lexical scopes, although code is encouraged not to do so.
@@ -194,7 +194,7 @@ It is resolved by name lookup like a declaration in the top level of the `Swift`
 An arbitrary scope `s` always satisfies `s <= immortal`.
 The reverse, `s >= immortal`, is true only when `s` is the immortal scope.
 
-`immortal` scope arguments has a special interaction with the `Escapable` protocol.
+`immortal` scope arguments have a special interaction with the `Escapable` protocol.
 See the section on [scope parameters and escapability](#scope-parameters-and-escapability).
 
 ### Saturated and unsaturated types
@@ -460,7 +460,7 @@ func choose<scope _one, scope _two>(one: Span<_one, Int>,
   }
 
   // This access refines the type of `array` to `[Span<_s1, Int>]` for
-  // some as-yet-unknown scope varriable `_s1`.
+  // some as-yet-unknown scope variable `_s1`.
   //
   // The access requires this to be a scope-subtype of
   // `[Span<_one ^ _two, Int>]` because it must be converted to
@@ -503,7 +503,7 @@ The new rule is:
 
 > A type conforms to `Escapable` if and only if it contains no *open* scope references after scope argument inference.
 
-References to the `immortal` scope are not considered "open" in this sense, so a a fully `immortal` application of a type is always `Escapable`.
+References to the `immortal` scope are not considered "open" in this sense, so a fully `immortal` application of a type is always `Escapable`.
 
 For example:
 
@@ -541,7 +541,7 @@ These parameters have restrictions that go beyond simple escapability.
 If they are unified at some point, their types will gain a (typically inferred) scope argument reflecting their scope restriction, making them fit into this rule.
 
 Under the new rule, it is no longer necessary for types to explicitly declare conformances to `Escapable` or `~Escapable`.
-For source compatiblity, types that do declare these constraints are implicitly interpreted under this proposal's language model as follows:
+For source compatibility, types that do declare these constraints are implicitly interpreted under this proposal's language model as follows:
 
 - A type without explicit scope parameters that is unconditionally `~Escapable` has a single implicit scope parameter named `selfScope`.
 
@@ -596,7 +596,7 @@ extension MyNewSpan2: Escapable where T: Escapable {}
 #### Consequences for type-checking
 
 The rule that types are `Escapable` when applied to `immortal` arguments interacts poorly with Swift's statement-by-statement type-checking rules.
-The type checker does always not have enough information to check whether all of the scope arguments in a type are `immortal`.
+The type checker does not always have enough information to check whether all of the scope arguments in a type are `immortal`.
 Doing so may require flow-sensitive analysis, both within and outside of the current expression.
 There are simple cases where it could do a reasonable job, but there are only slightly less simple cases where it would be tricky.
 The influence of overloading can theoretically even introduce paradoxes.
@@ -618,7 +618,7 @@ Code that can safely work with a narrower restriction on the elements is necessa
 
 However, it is not sound to narrow the scope restriction of the element type of a `MutableSpan`.
 This is because `MutableSpan` is not solely a producer of its elements; it can also store them.
-If you could narrow the scope restriction of the elements of a mutable span, you could store an element with a narrower restriction into the array, and then code working with the original array could read that element out as if it had the original restriction.
+If you could narrow the scope restriction of the elements of a mutable span over an array, you could store an element with a narrower restriction into the array, and then code working with the original array could read that element out as if it had the original restriction.
 
 We can express this core soundness property using a relationship of *scope subtyping* between types.
 Scope subtyping is similar in many ways to Swift's normal subtyping rules.
@@ -626,11 +626,11 @@ Most importantly, values of a scope subtype of `T` can be converted to `T`, just
 
 But Swift's normal subtyping rules can change the representations of types; for example, `Int` is considered a subtype of `Int?`.
 Applying this to arbitrary component values of an arbitrary type at runtime can get expensive, and it would require a complex, user-customizable system of subtype transformation.
-Swift therefore only support variant conversions for specific builtin and library types, like functions, tuples, `Optional`, and `Array.`
+Swift therefore only supports variant conversions for specific builtin and library types, like functions, tuples, `Optional`, and `Array`.
 This caveat does not apply to scope subtyping: because scope restrictions use erasure semantics, scope subtyping conversions never change the representation of a value.
 Scope subtyping can therefore be efficiently supported whenever it is sound for the type.
 
-Types with a "immutable value semantics" relationship to a particular type parameter should generally declare it as narrowable.
+Types with an "immutable value semantics" relationship to a particular type parameter should generally declare it as narrowable.
 Arrays, dictionaries, and immutable spans match this criterion.
 Mutable spans and classes usually do not.
 
@@ -664,23 +664,23 @@ The definition of a type is restricted with respect to its narrowable parameters
 
 - If a `struct` declares a `narrowable` parameter, that parameter may only be used in a covariant position in the types of the stored properties of the `struct`.
 
-- If an `enum` declares a `narrowable` parameter, that parameter may only be used in a covariant position in the types of the payload types of the `enum`.
+- If an `enum` declares a `narrowable` parameter, that parameter may only be used in a covariant position in the payload types of the `enum`.
 
 - If a `class` or `actor` declares a `narrowable` parameter, that parameter may only be used in a covariant position in the types of the immutable stored properties of the `class` or `actor`, and it may not be used in the type of a mutable stored property at all.
 
 A covariant position in a type `T` is a component of the type expression of `T` such that, if the component were replaced by `A` to form `T_A` and by `B` to form `T_B`, then `T_A` would be a scope subtype of `T_B` if (if the component is a type) `A` is a scope-subtype of `B` or (if the component is a scope argument) `A >= B`.
 
 As a technical note, `narrowable` is a covariant relationship for type parameters.
-It is actually a contravariant relationship for scope parameters, because the "sub" direction flips (a span contrained to a *sub*scope is a *super*type).
+It is actually a contravariant relationship for scope parameters, because the "sub" direction flips (a span constrained to a *sub*scope is a *super*type).
 The Rust documentation plays a neat trick where it talks about lifetimes having a *subtype* relationship that is the opposite of the *sub-lifetime* relationship.
-Overall, however, we feel that is clearer to sidestep this discussion by avoiding the formal terms outside of these definitions.
+Overall, however, we feel that it is clearer to sidestep this discussion by avoiding the formal terms outside of these definitions.
 "Narrowability" captures the intuitive direction for both scopes and types.
 
 <a name="scope-subtyping-relation"/>
 #### The scope subtyping relation
 
 The scope subtyping relation is a partial order defined by the transitive closure of the following rules.
-For convenience, the following are true throughout the following:
+For convenience, the following are true throughout these rules:
 - Any name starting with `T` is an arbitrary type.
 - `X` and `Y` are arbitrary types where `X` is a scope subtype of `Y`.
 - `a` and `b` are arbitrary scopes such that `a >= b`.
@@ -717,18 +717,18 @@ The names in the parameter clause are only in scope within the rest of the `func
 
 A scope-generic function type `F0` is a subtype of a function type `F1` (and therefore values of type `F0` may be converted to `F1`) if there exists a specialization of `F0` that is a subtype of an [opaque specialization](#opaque-specializations) of `F1`.
 
-Note that this is a slightly different rule from [scope subtyping](#scope-subtyping-relation) because it permits *arbitrary* subtyping conversions on the component types, not just *scope* subtypine conversions.
+Note that this is a slightly different rule from [scope subtyping](#scope-subtyping-relation) because it permits *arbitrary* subtyping conversions on the component types, not just *scope* subtyping conversions.
 General function conversions are permitted to change representations of parameters and results.
 Scope subtyping conversions can apply to a value in the abstract, like the stored elements of arbitrary types, and need to have no impact on representation.
 
 #### Opaque specializations
 
-An *opaque specialization* of a function type is a type that substitutes each of the scope parameters of the type with a *opaque scope*: a new, unique notional scope that is constrained only as specified in the function's scope signature.
+An *opaque specialization* of a function type is a type that substitutes each of the scope parameters of the type with an *opaque scope*: a new, unique notional scope that is constrained only as specified in the function's scope signature.
 You can think of this as the scope parameters suddenly "becoming real".
 Because the opaque scopes are minimally constrained under the signature, only type operations that would be valid for all possible scope arguments are permitted.
 
 Opaque specializations are a tool used in checking subtyping relationships for scope-generic function values.
-For example, we can use them to prove that it's safe to use a `<scope a, scope b> (Span<a, Int>, Span<b, Int>) -> Bool` as if it were actually a `<scope s> (Span<s, Int>, Span<s, Int>) -> Bool` (that is, that the former is a scope subtype of the second):
+For example, we can use them to prove that it's safe to use a `<scope a, scope b> (Span<a, Int>, Span<b, Int>) -> Bool` as if it were actually a `<scope s> (Span<s, Int>, Span<s, Int>) -> Bool` (that is, that the former is a scope subtype of the latter):
 
 1. We first form an opaque specialization of `<scope s> (Span<s, Int>, Span<s, Int>) -> Bool`.
    Let `_s` be the opaque scope invented for the scope parameter `s`.
@@ -752,7 +752,7 @@ For example:
 ```swift
 func takesTwoComparators(condition: Bool,
        singleFn: <scope s> (Span<s, Int>, Span<s, Int>) -> Bool,
-       doubleFn: <scope a, scope b> (Scope<a, Int>, Span<b, Int>) -> Bool) {
+       doubleFn: <scope a, scope b> (Span<a, Int>, Span<b, Int>) -> Bool) {
 
   // In theory, the type of singleFn is a supertype of both of these
   // types, but finding this would be problematic, so Swift may instead
