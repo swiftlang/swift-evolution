@@ -12,7 +12,9 @@
 Import C structs with `__strong` and `__weak` ARC-qualified fields as Swift
 structs with correct ARC value semantics, bridging strong fields of bridgeable
 ObjC type to native Swift types, behind the `ImportCStructsWithArcFields`
-feature flag.
+feature flag. Fixed-size C arrays of ARC-managed pointers are carried with
+element-wise ARC operations, projected where the element type allows and
+stored opaquely otherwise.
 
 ## Motivation
 
@@ -189,6 +191,21 @@ weak slots by address, so they cannot live in registers). Either way, the
 calling convention matches Clang's for the same type, so an imported C
 function taking or returning one of these structs agrees with its C callers
 and callees on both sides of the boundary.
+
+### Arrays in opaque storage
+
+A fixed-size array whose elements cannot be projected is still carried with
+exact C size and alignment, with per-element value operations and no
+element-typed accessor:
+
+- Strong arrays with bridged elements are stored in the unbridged element
+  type, like scalar `_`-prefixed backing, and vended element-wise through
+  the projection.
+- Arrays whose base element is directly `__weak` keep per-element weak copy
+  on copy and per-slot destruction on destroy; no element access is vended,
+  since `weak` has no element-type representation.
+- In hidden layouts, where no API is vended at all, arrays are carried the
+  same way: layout plus value operations, nothing projected.
 
 ### Overrides of ObjC methods with C++ types
 
