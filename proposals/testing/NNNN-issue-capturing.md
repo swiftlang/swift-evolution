@@ -1,4 +1,4 @@
-# Issue Capturing & the TestingUtilities module
+# Issue Capturing
 
 * Proposal: [ST-NNNN](NNNN-issue-capturing.md)
 * Authors: [Rachel Brindle](https://github.com/younata)
@@ -10,20 +10,20 @@
 
 ## Introduction
 
-test utility authors have additional needs for the tooling they write compared
-to test authors. One such need is the ability to verify that a testing utility
-has reported an issue. Adding this has driven out a new approach for handling
-issues that will be significantly more flexible and friendly to test utility
-authors.
+Infrastructure written for tests also needs to be tested. A function that
+records its own `Issue`s or makes use of the `#expect` or `#require` (the
+Expectation DSL) should be tested to ensure that the expected issues are
+correctly recorded. Additionally, it would be very useful to provide access to
+the Expectation DSL for test utilities to make use of.
 
-This proposal introduces a new TestingUtilities module with the testing library,
-containing APIs specifically intended for test utility authors. The first APIs
-in this new module API enable test authors to observe and verify that issues
-were reported, as well as to otherwise control how issues are handled.
+This proposal adds new APIs for capturing and inspecting recorded issues instead
+of sending them to the rest of the testing library. These will make it much
+easier for test utility authors to verify that their test utilities work, as
+well as enable new ways to use the `#expect` and `#require` macros.
 
 ## Motivation
 
-test utility authors can currently make use of the
+test authors can currently make use of the
 [`withKnownIssue`](https://swiftpackageindex.com/swiftlang/swift-testing/main/documentation/testing/known-issues)
 family of functions in order to verify that an issue was reported.
 Unfortunately, the semantics of `withKnownIssue` are that any issue recorded
@@ -53,38 +53,18 @@ up an additional avenue for making use of the Testing DSL. For example, the
 pitch makes use of recording issues in order to indicate whether a polling
 attempt has succeeded or failed.
 
-The testing workgroup feels that there needs to be some space for APIs intended
-for test utility authors which is separate from APIs intended for test authors.
-As noted earlier, test utility authors often have need for additional need for
-APIs that the vast majority of test authors do not need. Rather than clutter the
-API surface of the main Testing module and potentially confuse test authors, we
-instead will create a separate module within the Testing package to contain
-these APIs intended solely for test utility authors.
-
 ## Proposed solution
 
-This proposal introduces an entirely set of new APIs to observe and capture
-issues before they are reported to the rest of the testing library:
-`withIssueCapturing(_:)` and `withExpectedIssue(_:matching:)`. Additionally,
+This proposal introduces a new API to observe and capture issues before they are
+reported to the rest of the testing library: `captureIssues(_:)`. Additionally,
 this proposal introduces a new instance method on Issue which re-emits any
 captured issues: `Issue.record()`.
 
-These APIs will be made available as the first public APIs in the new
-`TestingUtilities` module within the testing library package. `TestingUtilities`
-exists to define tooling specifically to help test utility authors write and
-verify their libraries.
-
 ## Detailed design
-
-### New TestingUtilities module
-
-We will introduce a new module within the testing library, to provide the new
-`withIssueCapturing`, `withExpectedIssue`, and `Issue.record` APIs.
 
 ### New functions for capturing issues
 
-We will introduce 2 functions for capturing issues, to be made available in
-the new TestingUtilities module:
+We will introduce 2 functions for capturing issues:
 
 ```swift
 /// Invoke a function, capture and return any issues recorded during its
@@ -99,8 +79,9 @@ the new TestingUtilities module:
 /// later analysis. This is particularly useful for verifying that test helpers
 /// correctly record issues.
 /// Test authors should consider using
-/// ``withKnownIssue(_:isIntermittent:sourceLocation:_:when:matching:)``.
-func withIssueCapturing(
+/// ``withKnownIssue(_:isIntermittent:sourceLocation:_:when:matching:)``, which
+/// guarantees that known issues are still recorded in the Testing library
+func captureIssues(
   _ body: () throws -> Void
 ) -> [Issue]
 
@@ -116,94 +97,16 @@ func withIssueCapturing(
 /// later analysis. This is particularly useful for verifying that test helpers
 /// correctly record issues.
 /// Test authors should consider using
-/// ``withKnownIssue(_:isIntermittent:sourceLocation:_:when:matching:)``.
-func withIssueCapturing(
+/// ``withKnownIssue(_:isIntermittent:sourceLocation:_:when:matching:)``, which
+/// guarantees that known issues are still recorded in the Testing library
+func captureIssues(
   _ body: sending @isolated(any) () async throws -> Void
 ) async -> [Issue]
 ```
 
-`withIssueCapturing` records all issues which pass through it, at the
-point in the call stack where `withIssueCapturing` is added. Additionally,
-`withIssueCapturing` does not pass issues along to the rest of the testing
-library.
-
-Captured issues are particularly useful for utilizing the expectation DSL
-(`#expect` and `#require`) in other ways to express behavior. For example,
-`withExpectedIssue` utilizes the expectation DSL to express the issue matchers.
-
-### New functions for expected issues
-
-We will introduce 2 functions for expected issues, to be made available in
-the new TestingUtilities module:
-
-```swift
-/// Invoke a function that is expected to record at least one issue during its
-/// execution. Expected issues will not be sent to the rest of the testing
-/// library.
-///
-/// - Parameters:
-///   - body: The function to invoke.
-///   - issueMatcher: A function to invoke when an issue occurs that is used to
-///     determine if the issue is expected, utilizing `#expect` and `#require`
-///     to indicate that the issue is expected.
-///   - additionalMatchers: Additional matcher functions, which are used to
-///     indicate multiple issues are expected.
-///
-/// Library authors use this function to validate that code correctly records
-/// the expected issues. For every expected issue, there must be an equivalent
-/// matcher closure that captures that issue. Matcher closures may be evaluated
-/// multiple times, and the Testing Library will attempt to match recorded
-/// issues to the most appropriate matcher.
-///
-/// Test authors should consider using
-/// ``withKnownIssue(_:isIntermittent:sourceLocation:_:when:matching:)``.
-func withExpectedIssue(
-  _ body: () throws -> Void
-  matching issueMatcher: @escaping @Sendable (Issue) throws -> Void,
-  _ additionalMatchers: @Sendable (Issue) throws -> Void...
-)
-
-/// Invoke a function that is expected to record at least one issue during its
-/// execution. Expected issues will not be sent to the rest of the testing
-/// library.
-///
-/// - Parameters:
-///   - body: The function to invoke.
-///   - issueMatcher: A function to invoke when an issue occurs that is used to
-///     determine if the issue is expected, utilizing `#expect` and `#require`
-///     to indicate that the issue is expected.
-///   - additionalMatchers: Additional matcher functions, which are used to
-///     indicate multiple issues are expected.
-///
-/// Library authors use this function to validate that code correctly records
-/// the expected issues. For every expected issue, there must be an equivalent
-/// matcher closure that captures that issue. Matcher closures may be evaluated
-/// multiple times, and the Testing Library will attempt to match recorded
-/// issues to the most appropriate matcher.
-///
-/// Test authors should consider using
-/// ``withKnownIssue(_:isIntermittent:sourceLocation:_:when:matching:)``.
-func withExpectedIssue(
-  _ body: () async throws -> Void
-  matching issueMatcher: @escaping @Sendable (Issue) throws -> Void,
-  _ additionalMatchers: @Sendable (Issue) throws -> Void...
-) async
-```
-
-`withExpectedIssue` is intended to be used to validate codepaths which
-intentionally emits issues work as expected. It makes use of the Expectation DSL
-for issue matchers, which makes it easier to reason about what exactly a given
-matcher expects:
-
-```swift
-withExpectedIssue {
-    Issue.record("my custom issue")
-} matching: { #expect($0.comments == ["my custom issue"] }
-```
-
-Issues which do not match a given matcher will be sent to the rest of the
-testing library. Additionally, an issue will be recorded if there are
-unmatched issue matchers.
+`captureIssues` records all issues which pass through it, at the point in the
+call stack where `captureIssues` is added. Additionally, `captureIssues` does
+not pass issues along to the rest of the testing library.
 
 ### Public API for re-emitting recording issues
 
@@ -220,9 +123,6 @@ extension Issue {
 }
 ```
 
-The `Issue.record` instance method will be a part of the TestingUtilities module
-specifically because it is intended to be used only with `withIssueCapturing`.
-
 ## Source compatibility
 
 This is an additive change to the public API and should not affect source
@@ -235,19 +135,11 @@ ABI of the Testing Library.
 
 ## Future directions
 
-### More Test-Utility-Author specific APIs in `TestingUtilities`.
-
-There are several other APIs in the testing library which are also candidates
-to be made public in the `TestingUtilities` module. None of these APIs were
-investigated as part of this proposal. Such APIs should be considered on their
-own merits as part of separate proposals in order to prevent scope creep of
-proposals.
-
 ### General modification and analysis of Issues before they are recorded
 
 In addition to capturing and observing issues, we could also allow for more
 general modification and analysis of issues prior to recording. This would allow
-test library authors to, for example, add, remove, or modify comments to all
+test utility authors to, for example, add, remove, or modify comments to all
 issues recorded before they are sent to the rest of the testing library. There
 are several ways we could handle this. This is excluded from this proposal in
 the interest of avoiding scope creep and keeping the public API small.
@@ -265,8 +157,8 @@ would invalidate several assumptions made about traits in the testing library.
 
 In the future, Issue Capturing & Issue Observation could be implemented using
 local traits. For the time being, they aren't. Even with a local trait system
-in place, there is value in separate `withIssueCapturing` APIs to wrap the
-Traits which ultimately implement these, by returning the captured issues.
+in place, there is value in separate `captureIssues` APIs to wrap the Traits
+which ultimately implement these, by returning the captured issues.
 
 ### Event Capturing
 
@@ -277,17 +169,25 @@ currently a stable API. Additionally, capturing other events would be a large
 expansion of scope, but even with that, capturing issues is useful enough that
 it should have a dedicated API for specifically gathering issues.
 
-### Extend `withKnownIssue` to use the Expectation DSL
+### Improving comparability of `Issue` and `Issue.Kind`
 
-A next obvious step is to extend `withKnownIssue` to make use of the Expectation
-DSL similar to `withExpectedIssue`. The question to answer beforehand is whether
-`withKnownIssue` should keep `withExpectedIssue`'s 1-issue-per-matcher
-requirement, or whether it should keep the single matcher approach it currently
-employs. Additionally, extending `withKnownIssue` felt out of place with the
-rest of this proposal, which deals with APIs added to the new `TestingUtilities`
-module.
+It would be very useful to allow direct comparison of a recorded issue to an
+expected issue, to allow for tests along the lines of:
 
-### Additional functions using the expectation DSL
+```swift
+#expect(captureIssues { ... } == [ /* an array of issues */ ])
+```
+
+There are several problems preventing this kind of expectation. For one, there
+is no public `Issue.init`. For another, `Issue.Kind` has several cases with
+associated existential `Error` values. Lastly, the `Expectation` type has not
+been solidified yet, which would be necessary to ensure that an issue has been
+recorded.
+
+A future proposal would work to address these concerns to make it easier to
+directly compare Issues.
+
+### Functions using the expectation DSL
 
 With the ability to capture and examine reported issues comes the ability to
 improve how common assertions are written. For example, when validating if at
@@ -336,130 +236,53 @@ considered on their own merits.
 
 ## Alternatives considered
 
-### Not creating a separate module for testing utilities
+### Creating a separate module for testing utilities
 
-The current methodology for gating APIs specifically for test utility authors is
-to use the `ForToolsIntegrationOnly` SPI. Instead of creating a separate module,
-Issue Capturing could have been added as a `ForToolsIntegrationOnly` API. Or,
-it could have been made public without a gating SPI. Either approach would
-obviate the need for a separate module.
+One of the primary concerns with `captureIssues` is preventing abuse. This API
+can be used to easily hide valid `Issue`s and allow for an otherwise failing test
+to be reported as passing.
 
-On the whole, using SPIs is suboptimal as it means that the toolchain-provided
-testing library cannot be used in tools that use SPI-gated APIs. This
-discourages the use of such APIs as utility authors don't want to require users
-to rebuild the testing library, nor do they wish to proliferate a dependency on
-the non-toolchain testing library. Thus, to encourage that test utility authors
-actually use Issue Capturing, it will not require an SPI.
+One of the proposed approaches for mitigating this is to create a separate
+module within the Testing library to contain these kinds of
+test-utility-author-only APIs. The thought was to make it at least a little more
+obvious that you're doing something weird by requiring a little extra ceremony
+in order to access the API.
 
-However, while we do wish to encourage test utility authors to make use of Issue
-Capturing, we also want to discourage test authors from making use of it. Issue
-Capturing is the only API that can wholely prevent an issue from being reported
-without any outside notice. In order to prevent accidental misuse of Issue
-Capturing from resulting in valid and desired issues from being hidden, it
-should require some amount of extra ceremony to be able to access. Which in this
-case, is a separate module.
+Ultimately, we decided against this. For one, the extra ceremony won't really do
+much to prevent abuse. For another, other APIs in the Testing Library already
+enable test authors to allow for the silent capturing of issues and allow
+failing tests to be reported as passing. Ultimately, we decided that because
+`captureIssues` is not annotated as `@discardableResult`, it should be fairly
+easy to detect abuse.
 
-### Use a custom availability domain instead of a new module
+### Use a custom availability domain to gate access to `captureIssues`.
 
-Instead of creating a separate module for these new APIs, the Testing Library
-could define a new custom availability domain specific for Testing Utilities.
-This was not chosen because custom availability are still new enough and, if
-anything, make the experience of using APIs that would go into
-`TestingUtilities` worse: instead of adding `import TestingUtilities`,
-everywhere that uses these APIs would need to do an availability check for the
-custom availability domain.
-
-### Module Naming
-
-Originally, this proposal called new `TestingUtilities` module `TestingTools`.
-This name was dropped after a discussion to decide on what a "testing tool" is.
-A testing tool is a separate program that interacts with and consumes the
-Testing Library's JSON ABI or console output. XCode, the `swift test` CLI
-command, and VSCode (with appropriate plug-ins) are testing tools. A testing
-tool is not a library which builds upon APIs provided by the Testing Library.
-For example, Nimble is not considered a testing tool. It is more accurate to
-call Nimble a testing library, or a testing utility. Considering that Swift
-Testing itself is also referred to as the Testing Library, we want to avoid
-confusion and establish that libraries, frameworks, or packages that consume the
-APIs provided by the Testing Library as part of APIs the
-library/framework/package provides should be called testing utilities, and thus
-the new module has been named `TestingUtilities`, as it provides APIs for these
-utilities.
-
-### Function Naming
-
-Other names considered while developing this proposal include
-
-- `captureIssues`
-- `withExpectedIssue`
-
-`captureIssues` was initially used in the early drafts of this proposal, but
-was dropped in favor of the more idiomatic `withIssueCapturing`.
-
-### Use Bool-returning closures for matchers in `withExpectedIssue`
-
-Instead of making use of the expectation DSL, `withExpectedIssue` could instead
-determine whether an issue matches based on whether the matcher closure returns
-true or false. The reason to change this standard practice is to make it easier
-for users to debug why an expected issues matched or did not match. Unmatched
-issues will have all of the expectations they failed in matchers included when
-they are recorded. Which will provide more detail for users, and reduce the
-headache of debugging unmatched issues.
-
-### Allow a single matcher to match against multiple issues
-
-Similar to using bool-returning closures for matchers, `withExpectedIssue` could
-instead follow the traditional paradigm, and use a single matcher.
-`withExpectedIssue` uses one matcher per issue in part as a mechanism to
-mitigate abuse and misuse, but more importantly to aid with debugging. Instead
-of forcing test authors to debug potentially complex boolean logic to capture
-different issues, they can use multiple expectations within a matcher as a form
-of AND, alongside multiple separate matchers as an OR. This dramatically reduces
-the cognitive overhead for reasoning about why an issue did not match.
-
-As mentioned earlier, mitigating abuse is also a strong reason why
-`withExpectedIssue` requires a matcher for every expected issue. We want to
-avoid the situation where
-`withExpectedIssue { /* problematic code */ } matching: { _ in }` is used
-to paper over problematic tests. Realistically, there is no way to entirely
-prevent people who want to ignore issues from doing so, but we can make it
-glaringly obvious when they are doing so.
-
-One concern brought up with requiring 1 matcher per issue is when validating
-code that is expected to emit an unknown amount of issues. I think that
-`withIssueCapturing` offers an appropriate workaround, by explicitly handing
-off issue handling to the caller.
-
-### Make the `Issue.record` instance method part of the Testing Library
-
-This proposal adds a public `Issue.record()` instance method to the
-TestingUtilities module. This method could instead be a part of the Testing
-Library. The reason that the `Issue.record()` instance method is part of the
-TestingUtilities module is because the only way to get an `Issue` instance is
-via `withIssueCapturing`. It doesn't make sense to add a method to the Testing
-Library that can only be used if you use an API provided in the TestingUtilities
-library.
+Another idea we discussed for preventing abuse is to create a custom
+availability domain for `captureIssues`. This was not chosen because it would
+do more harm than good: all APIs using `captureIssues` would be required to be
+tagged with that custom availability domain, all to prevent potential abuse
+which we had already sufficiently handled through other means.
 
 ### Include API for automatically re-emiting captured issues
 
-An earlier revision of this proposal specified a `withIssueObservation` API
-which automatically re-emited captured issues. Some members of the testing
-workgroup had concerns that this observation API would not be used enough to
-justify the ongoing maintenance burden of that API. Those concerns, combined
-with the fact that `withIssueObservation` can be implemented by client authors
-by combining the `withIssueCapturing` API with the `Issue.record()` instance
-method, are why `withIssueObservation` was removed from consideration.
+An earlier revision of this proposal specified an `observeIssues` API which
+automatically re-emited captured issues. Some members of the testing workgroup
+had concerns that this observation API would not be used enough to justify the
+ongoing maintenance burden of that API. Those concerns, combined with the fact
+that `observeIssues` can be implemented by client authors by combining the
+`captureIssues` API with the `Issue.record()` instance method, are why
+`observeIssues` was removed from consideration.
 
 ```swift
-func withIssueObservation(_ body: () throws -> Void) -> [Issue] {
-  withIssueCapturing(body).map { $0.record() }
+func observeIssues(_ body: () throws -> Void) -> [Issue] {
+  captureIssues(body).map { $0.record() }
 }
 ```
 
-There are instances for this `withIssueObservation` API, such as test helpers
-which records additional issues providing context around why a series of issues
-were recorded. As such, `withIssueObservation` may be considered in a future,
-separate proposal.
+There are instances for this `observeIssues` API, such as test helpers which
+records additional issues providing context around why a series of issues were
+recorded. As such, `observeIssues` may be considered in a future, separate
+proposal.
 
 ## Acknowledgments
 
