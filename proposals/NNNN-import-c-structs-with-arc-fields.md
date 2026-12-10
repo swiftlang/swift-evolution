@@ -236,8 +236,11 @@ imported types).
 
 ## Future directions
 
-- Support for weak-containing structs in serialized (`@inlinable`) contexts,
-  which currently cannot name them.
+- Support for weak-containing structs in hidden type layouts (types from
+  internal bridging headers stored in ABI-exposed layout), which currently
+  have no serializable representation. Ordinary `@inlinable` use of
+  weak-containing structs already works, since clients re-derive layouts
+  from the Clang module.
 - Rules for using ARC structs directly in `@objc` signatures, building on
   the indirect calling-convention support above.
 - Strong block fields (e.g. `void (^__strong block)(void)`), which keep
