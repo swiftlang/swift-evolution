@@ -93,7 +93,9 @@ scope-parameter ::= scope-parameter-modifier? 'scope' identifier
 struct Span<scope data, Element> { ... }
 ```
 
-Scope parameters must be a prefix of the generic parameter list; they cannot be interleaved with other generic parameters.
+The name and lookup rules for scope parameters generally match those of generic parameters.
+For example, scope parameters cannot have the same name as a generic or scope parameter from the same list, they cannot shadow scope or generic parameters from enclosing contexts, and they are in scope within the parameterized declaration and any later extensions of it.
+As an additional restriction, scope parameters must be a prefix of the generic parameter list; they cannot be introduced after any generic parameters.
 
 A function, initializer, or subscript may have additional anonymous scope parameters inferred from its signature.
 See the section on [scope argument inference](#scope-argument-inference).
