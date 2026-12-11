@@ -850,13 +850,31 @@ func takesTwoComparators(condition: Bool,
 
 Programmers can explicitly coerce functions to specific types with `as` as a workaround.
 
-
-
-
-
-TODO from here
-
 ### `Scope` type
+
+Some APIs benefit from forcing the caller to specify a scope explicitly.
+This is most common with unsafe APIs, especially initializers, where the constructed value cannot depend on a parameter because the relevant parameter is actually an unsafe type.
+Requiring the caller to specify its scope expectations explicitly makes the code more self-documenting and clarifies the obligations that it is unsafely required to meet.
+
+Swift provides no way to directly provide a scope argument to a function call in `<...>` brackets, the way they can to a type.
+But programs can use the built-in `Scope` type to specify scopes in the normal call arguments, just like they can use type values to specify generic arguments:
+
+```swift
+extension Span {
+  unsafe init(over: UnsafeBufferPointer<Element>, during s: Scope) -> Span<scope s, Element {...}
+}
+```
+
+All of the forms that are valid as [scope arguments](#scope-arguments) are also valid as normal expressions.
+They have type `Scope<s>`, where `s` is the scope that the scope argument resolves to.
+
+The `Scope` type is defined in the standard library:
+
+```swift
+frozen struct Scope<scope s> {}
+```
+
+`Scope` does not permit its scope argument to be narrowed, since it's meant to be a method for explicitly specifying an exact scope.
 
 ### Scope-generic type parameters
 
