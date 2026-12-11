@@ -890,13 +890,46 @@ The `generic-parameter-clause` may contain only scope parameters.
 
 Requirements in the `generic-where-clause` of an `associatedtype` declaration which refer to scope parameters declared in the `generic-parameter-clause` apply to the scope signature of the associated type, not to the requirement signature of the protocol.
 
-If 
+The type corresponding to a type parameter or associated type with scope signature $Sig_P$ must be an unsaturated scope-generic type with a scope signature $Sig_T$ such that $Sig_T$ is a generalization of $Sig_P$:
+- $Sig_P$ and $Sig_T$ have the same number of scope arguments and
+- the scope arguments of an opaque specialization of $Sig_P$ satisfy the requirements of $Sig_T$.
+
+For example:
+
+```swift
+protocol Iterable<Element, Failure>: ~Copyable, ~Escapable {
+  /// We want to allow the Element associated type to be non-Escapable,
+  /// but its scope restrictions are inherent to it: they're the same
+  /// restrictions everywhere we use the associated type, and we will
+  /// ultimately derive them from the type of Self. Therefore, Element
+  /// is not scope-generic.
+  associatedtype Element: ~Copyable & ~Escapable
+
+  /// The BorrowingIterator associated type is expected to be non-Escapable,
+  /// but its scope restrictions are *not* always the same or derived from
+  /// the type of Self. Instead, we will apply different, narrower scope
+  /// restrictions wherever we use this associated type in the protocol.
+  /// Therefore, BorrowingIterator is scope-generic.
+  associatedtype BorrowingIterator<scope s>: BorrowingIteratorProtocol<Element, Failure> & ~Copyable & ~Escapable
+
+  /// References to BorrowingIterator are unsaturated types, so we
+  /// can apply scope arguments to them, as we do here. The iterator
+  /// we get back is scoped to the borrow of self that we do for this
+  /// call.
+  func makeBorrowingIterator() -> BorrowingIterator<scope &self>
+}
+```
+
+These rules imply that the program can use scope-generic `typealias`es to bridge between differences in scope signatures.
+However, this poses some implementation challenges and will likely not be implemented immediately.
 
 
 
 
+// TODO
 
-
+### Rules for class method overrides
+### Rules for witness matching
 
 
 
