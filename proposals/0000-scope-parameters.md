@@ -1007,6 +1007,145 @@ protocol Iterable<Element, Failure>: ~Copyable, ~Escapable {
 These rules imply that the program can use scope-generic `typealias`es to bridge between differences in scope signatures.
 However, this poses some implementation challenges and will likely not be implemented immediately.
 
+### Library adoption
+
+Swift has so far refrained from generalizing most existing library types and protocols to support `~Escapable` types.
+In most cases, this has been driven (at least in part) by concerns about how lifetime restrictions will be interpreted under the existing model.
+The model of scope restrictions introduced by this proposal is designed to address this concern, potentially unblocking generalization to `~Escapable` types.
+Actual adoption will still need to be considered case-by-case.
+
+Generalizing a protocol by removing the `Escapable` constraint from an associated type is not always a source-compatible change because of the impact on generic code written in terms of the protocol, including protocol extensions.
+However, Swift's rules for [suppressible constraints][SE-0506] mean that it is fine to remove `Escapable` constraints from `Self` and any primary associated types, since existing generic code will continue to implicitly assume the removed constraint.
+
+#### `Iterable`
+
+We propose generalizing the `Iterable` protocol by making the `Element` associated type `~Escapable`.
+Since this is a primary associated type, this is a source-compatible change.
+We have already discussed this example briefly in the section on [scope-generic type parameters](#scope-generic-type-parameters), but we'll elaborate on the reasoning here.
+
+`Element` is an ordinary associated type.
+This imposes a subtle restriction on implementations of `Iterable` that is important to discuss.
+
+Ordinary associated types are always *consistent*: there is a unique binding of that associated type for any particular conforming type.
+For example, `Dictionary` conforms to `Sequence`, so for any given dictionary type `Dictionary<Key,Value>`, there is a unique `Element` associated type, which happens to be the tuple type `(key: Key, value: Value)`.
+Everything needed to express this element type can be derived from the dictionary type.
+
+What this means for scope restrictions is that the scope arguments in `Element` *also* must be derivable from the `Self` type.
+This is fine for container types like `Array` that are fully parametric over their `Element` type, including any scope restrictions they might carry.
+(In fact, it comes with a very nice theorem about that parametricity, because the type system itself enforces that nothing that `Array` (or `Iterable`) does with its elements can ever disturb or narrow their scope restrictions.)
+But it can be limiting for *abstract* containers that wish to synthesize their elements during iteration, because the type of those elements must somehow be derivable from the type of the container.
+
+For example, you cannot write a `Permutations` type whose iterator lazily generates permutations of `0..<N` as temporary spans:
+
+```swift
+struct Permutations: Iterable {
+  typealias Element = Span<Int>
+
+  private let n: Int
+
+  func makeBorrowingIterator() -> BorrowingIterator {
+    return .init(n: n)
+  }
+
+  struct BorrowingIterator {
+    private let n: Int
+    private var storage: [Int]
+    ...
+  }
+}
+```
+
+The iterator has to produce spans whose scope somehow depends only on things expressed in the `Permutations` type.
+This contradicts the idea of lazily generating temporary spans that are only valid for a single iteration.
+Or in formal terms, `Permutations.Element` cannot just be `Span<Int>`; it must be a *saturated* type, `Span<s, Int>`, for some scope argument `s`.
+But what could `s` possibly be besides `immortal`, which surely isn't implementable without leaking every permutation the iterator makes?
+
+Now, we *can* describe that situation in the system suggested by this proposal.
+We just need to be able to fill in specific scope restrictions for different uses of the `Element` associated type.
+To do that, we could make `Element` [scope-generic](#scope-generic-type-parameters):
+
+```swift
+protocol SGIterable<SGElement> {
+  associatedtype SGElement<scope s>: ~Copyable, ~Escapable
+
+  associatedtype SGBorrowingIterator<s>:
+    ~Copyable, ~Escapable, SGBorrowingIteratorProtocol
+    where SGBorrowingIterator.SGElement == SGElement
+
+  func makeSGBorrowingIterator() -> SGBorrowingIterator<scope &self>
+}
+
+protocol SGBorrowingIteratorProtocol<SGElement> {
+  associatedtype SGElement<scope s>: ~Copyable, ~Escapable
+
+  mutating func nextSpan() -> Span<scope &self, SGElement<scope &self>>
+}
+```
+
+This permits `nextSpan` to specifically produce spans of elements where both the span and the elements in the span are only valid until the next use of the iterator.
+
+That would be more general, but it would not necessarily be a good design for `Iterable`.
+When working with containers like `Array` that are purely parametric over their element type, it is expected that iteration will preserve that type.
+But this scope-generic iterator always narrows the scope restriction of the element to a single call to `nextSpan`.
+This would make generalizations to `~Escapable` types significantly more restrictive, when in fact most abstractions *are* purely parametric and should work without modification.
+So even if Swift provided something like `SGIterator`, we would still want a refining protocol like `Iterable` to exist that guaranteed a consistent type for its `Element`.
+
+Furthermore, it would be very problematic for different protocols in the hierarchy to disagree about the *kind* of the `Element` associated type, like whether it is scope-generic or not.
+The compiler would not know how to interpret references to `Element`.
+Since we want future refinements of `Iterable` to declare a consistent `Element` type, and may even try to unify the hierarchy with the existing `Sequence` / `Collection` protocols (which also declare a consistent `Element` type), it is best to reserve `Element` for this purpose and consider whether there's room for future generalizations above `Iterable`.
+
+`Iterable`'s `BorrowingIterator` associated type does not have these same consistency considerations.
+A `BorrowingIterator` really does need to be scope-restricted to a specific borrow of the iterable type: the borrow done for the call to `makeBorrowingIterator()`.
+Since this scope is "local" to a specific requirement and not derived from the `Self` type, the associated type must be scope-generic.
+Thus, as the example in the [scope-generic type parameters](#scope-generic-type-parameters) section already showed, `Iterable` ultimately looks like this:
+
+```swift
+protocol Iterable<Element, Failure>: ~Copyable, ~Escapable {
+  associatedtype Element: ~Copyable & ~Escapable
+
+  associatedtype BorrowingIterator<scope s>: BorrowingIteratorProtocol<Element, Failure> & ~Copyable & ~Escapable
+
+  func makeBorrowingIterator() -> BorrowingIterator<scope &self>
+}
+```
+
+#### `Span` and `Ref` types
+
+The `Span` and `Ref` types all gain a single, `narrowable` scope parameter.
+Additionally, `Span`, `MutableSpan`, and `OutputSpan` are all generalized to permit their `Element` type parameter to be `~Escapable`, and  `Ref` and `MutableRef` are generalized to permit their `Value` type parameter to be `~Escapable`.
+The type parameters of `Span` and `Ref` are `narrowable`; the others are not.
+
+```swift
+struct RawSpan<scope s> { ... }
+struct MutableRawSpan<scope s> { ... }
+
+struct Span<scope s, narrowable Element: ~Copyable & ~Escapable> { ... }
+struct MutableSpan<scope s, Element: ~Copyable & ~Escapable> { ... }
+struct OutputSpan<scope s, Element: ~Copyable & ~Escapable> { ... }
+
+struct Ref<scope s, narrowable Value: ~Copyable & ~Escapable> { ... }
+struct MutableRef<scope s, Value: ~Copyable & ~Escapable> { ... }
+```
+
+#### `UniqueArray`
+
+Recent container types like `UniqueArray` that do not yet have conformances to `Sequence` and `Collection` should be immediately generalizable to support `~Escapable` elements as soon as `Iterable` permits them.
+
+#### `Sequence`, `Collection`, and `MutableCollection`
+
+The parametricity of `~Escapable` type parameters under this design makes generalizing Swift's existing collections to support `~Escapable` elements relatively easy.
+Derived collections, like slices, simply need to carry the same scope restrictions as the original collection, presumably by being parameterized by the original element type.
+This is a much simpler problem than we would face with trying to support `~Copyable` elements in these protocols, where e.g. the basic design of `Iterator` relies on producing an ownership-independent iterator value that can somehow still provide access to the original elements.
+
+However, that is not to say that there wouldn't be challenges to overcome.
+The `Iterator` and `SubSequence` associated types need to be allowed to be `~Escapable` because of `Element`, but source compatibility relies on them being `Escapable` whenever `Element` is.
+This seems like a relatively tractable problem, but nonetheless, it would need to be solved.
+
+#### `Array`, `Dictionary`, etc.
+
+Supporting `~Escapable` elements in the `Sequence` and `Collection` protocols is probably a blocker for supporting them in the standard types that conform to them, like `Array` and `Dictionary`.
+Otherwise we expect that this generalization should be straightforward because of parametricity.
+
 
 
 
@@ -1195,6 +1334,7 @@ co-author or as the review manager.
 [SE-0377]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0377-parameter-ownership-modifiers.md
 [SE-0446]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0446-non-escapable.md
 [SE-0447]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0447-span-access-shared-contiguous-storage.md
+[SE-0506]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0503-suppressed-associated-types.md
 [SE-0519]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0519-ref-mutableref-types.md
 [lifetime-dependencies]: https://forums.swift.org/t/experimental-support-for-lifetime-dependencies-in-swift-6-2-and-beyond/78638
 [scope-restrictions]: https://forums.swift.org/t/a-possible-type-based-model-for-scope-restrictions-on-escapable-types/88856
