@@ -117,7 +117,7 @@ scope-requirement ::= scope-argument '>=' scope-argument
 ```
 
 A `<=` constraint states that the scope on the right cannot end before the scope on the left.
-A `>=` constraint states that the scope on the left cannot end before the scope on the right.
+A `>=` constraint states that the scope on the left cannot end before the scope on the right; it is exactly equivalent to a `<=` constraint with the operands reversed.
 
 A scope constraint may not be written explicitly in terms of the `immortal` scope.
 (Every scope is outlived by the `immortal` scope, and a scope that must outlive the `immortal` scope must be the `immortal` scope itself.)
