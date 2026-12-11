@@ -29,6 +29,9 @@ Still, we haven't been able to extend SE-0446's language model in some important
 In particular, we've struggled to find ways to allow abstraction over non-escapable types, like storing them in arrays and dictionaries.
 We believe that doing this successfully demands a more precise accounting of [scope restrictions][scope-restrictions], specifically by carrying them in the types of non-escapable values.
 
+Programmers will often not need to think about scope restrictions at all in order to benefit from them.
+Part of the power of scope restrictions is that they enable the creation of safe, highly-performant tools that can then be used in the implementation higher-level abstractions, or even automatically by the compiler, in ways that need not expose any especially sophisticated information.
+
 ## Proposed solution
 
 Types can now declare scope parameters in their generic parameter lists:
@@ -68,6 +71,73 @@ func firstHalf<T>(_ s: Span<T>) -> Span<T> {
   ...
 }
 ```
+
+Let's see this in action.
+
+```swift
+// A type which allows us to more efficiently search for a particular
+// byte sequence (the "key") within a larger byte array, using the
+// Knuth-Morris-Pratt algorithm. Creating the matcher allocates
+// an array proportional to the size of the key (O(k)), but it makes
+// later searches linear (O(n)) in the size of the searched array,
+// even for long and highly self-similar keys. The naive algorithm
+// is O(k * n).
+struct ByteMatcher<scope s> {
+  // The key we're matching against.
+  public let key: RawSpan<s>
+
+  // The KMP prefix function; see the presentation in Cormen et al.
+  private let prefixLengths: [Int]
+
+  // This proposal allows us to directly tie the scope restriction of
+  // this matcher to the scope restriction on this span.
+  // In this case, the restriction can be inferred.
+  public init(key: RawSpan) {
+    self.key = key
+    self.prefixLengths = .init(capacity: key.byteCount) { prefixLengths in
+      prefixLengths.append(0)
+      var curPrefixLength = 0
+      for i in 1..<key.byteCount {
+        while curPrefixLength > 0 && key[curPrefixLength] != key[i] {
+          curPrefixLength = prefixLengths[curPrefixLength - 1]
+        }
+        if key[curPrefixCount] == key[i] {
+          curPrefixLength += 1
+        }
+        prefixLengths.append(curPrefixLength)
+      }
+    }
+  }
+
+  // This proposal allows us to directly tie the scope restriction of
+  // the span passed to the callback to the scope restriction on the
+  // data argument.
+  // It is not restricted by either the function call or by the key
+  // span stored in span.
+  public func search(in data: RawSpan,
+                     operation: (RawSpan<scope data>) -> Void) {
+    guard data.byteCount >= key.byteCount else { return }
+
+    var curMatchLength = 0
+    for i in 0..<data.byteCount {
+      while curMatchLength > 0 && key[curMatchLength] != data[i] {
+        curMatchLength = prefixLengths[curMatchLength - 1]
+      }
+      if key[curMatchLength] == data[i] {
+        curMatchLength += 1
+      }
+      if curMatchLength == key.byteCount {
+        operation(data.extracting((i - curMatchLength + 1)...i))
+        curMatchLength = prefixLengths[curMatchLength - 1]
+      }
+    }
+  }
+}
+```
+
+This implementation uses a heap-allocated array to store the prefix lengths.
+If we wanted to instead use a temporary array from the current stack, we could easily do so, and the matcher would just need a second scope parameter for the scope of that allocation.
+Clients asking for the key data would still be able to get it back with its original scope.
 
 ## Detailed design
 
