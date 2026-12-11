@@ -285,7 +285,7 @@ The set of candidate scope arguments `C` is defined as follows:
 - `C` is the set of non-`immortal` scope arguments in the types of the parameters, including the `self` parameter of methods; or if that is empty, then
 
 - `C` is the set of access scopes of any `borrowing` or `inout`
-  parameters, including the `self` parameter of methods.
+  parameters, including the `self` parameter of non-`static` methods.
 
 If all the scope arguments in `C` resolve to a unique scope `s`, then the placeholder is replaced with `s`.
 Otherwise, inference fails, and the programmer must specify the scope explicitly.
@@ -313,7 +313,7 @@ func max<scope elements, scope refs, T: ~Copyable & Comparable>(
   ) -> Ref<scope _, T>?
 ```
 
-#### Scope inference from initializers
+#### Scope inference from variable initializers
 
 If the placeholder is in the type of a `let` constant with an initializer, or of a non-local variable with an initializer, then inference attempts to match the placeholder with the scope argument in the corresponding position in the type of the initializer.
 For example:
@@ -507,6 +507,80 @@ struct Pair<scope inner, scope outer> where inner <= outer {}
 //   func use<scope a, scope b>(pair: Pair<a, b>) where a <= b
 func use(pair: Pair) {}
 ```
+
+### Result types of initializers
+
+Initializers of types with scope parameters typically construct values that are restricted to the scopes expressed in the initializer's parameters.
+Since the constructed type is not normally written in the initializer signature, this requires some special rules and additions to the language.
+
+All of the inference rules in this proposal apply to initializers as if they were `static` functions written as returning the unsaturated `Self` type:
+
+```swift
+extension Span {
+  // The scope argument of the constructed Span will be inferred as if this
+  // were written:
+  //   static func _init(over: borrowing Array<Element>) -> Span<Element>
+  //
+  // The static 
+  init(over: borrowing Array<Element>) {...}
+}
+```
+
+(Note that this notional `static` function does still use the default parameter ownership rules of initializers, which are [different][SE-0377] from those of other functions.)
+
+Result scope inference is not always good enough to select the right scope.
+To allow a scope to be specified directly, we propose a general feature that initializers be allowed to specify their result type explicitly:
+
+```text
+initializer-declaration ::= initializer-head generic-parameter-clause? parameter-clause async? throws-clause? initializer-result? generic-where-clause? initializer-body
+initializer-result ::= '->' attributes? type
+```
+
+The type in an `initializer-result` must be a specialization of the type that would ordinarily be inferred for the initializer, including any optionality from the `initializer-head`.
+Here are some examples demonstrating the general feature without using scope parameters:
+
+```swift
+struct A<T,U> {
+  // Valid: A<T, U> is a specialization of A<T, U>.
+  init() -> A<T, U> {...}
+
+  // Valid: A<T, Int> is a specialization of A<T, Int>.
+  init(overridingRight: Int) -> A<T, Int> {...}
+
+  // Valid: A<Int, Int> is a specialization of A<T, U>.
+  init(pairing: Int) -> A<Int,Int> {...}
+
+  // Invalid: this is a failable initializer, so its ordinary result
+  // type is A<T, U>?, but the declared result type is not optional.
+  init?(invalidPairing: Int) -> A<Int, Int> {...}
+
+  // Valid: A<Int, Int>? is a specialization of A<T, U>?.
+  init?(maybePairing: Int) -> A<Int, Int>? {...}
+}
+
+extension A where T == U {
+  // Valid: A<Float, Float> is a specialization of A<T, T>.
+  init(pairing: Float) -> A<Float, Float> {...}
+
+  // Invalid: A<Int, Float> is not a specialization of A<T, T>.
+  init(left: Int, right: Float) -> A<Int, Float> {...}
+}
+```
+
+Getting back to scopes, this new syntax can now be used to explicitly specify the scope restrictions of the constructed value:
+
+```swift
+extension Span {
+  // The empty span has no scope restrictions.
+  init() -> Span<immortal, Element> {...}
+
+  // This is just the explicit version of the initializer above.
+  init(over: borrowing Array<Element>) -> Span<scope &over, Element> {...}
+}
+
+```
+
+Some initializers may benefit from using a parameter of [`Scope` type](#scope-type).
 
 ### Scope parameters and escapability
 
@@ -983,6 +1057,7 @@ Generally, you should not acknowledge anyone who is listed as a
 co-author or as the review manager.
 
 
+[SE-0377]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0377-parameter-ownership-modifiers.md
 [SE-0446]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0446-non-escapable.md
 [SE-0447]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0447-span-access-shared-contiguous-storage.md
 [SE-0519]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0519-ref-mutableref-types.md
