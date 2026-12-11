@@ -132,12 +132,26 @@ struct ByteMatcher<scope s> {
       }
     }
   }
+
+  // We can also return all of the matches in a single array if we'd
+  // like. Again, this proposal allows us to directly tie the scope
+  // restrictions of the elements to that of the data argument.
+  public func allMatches(in data: RawSpan) -> [RawSpan<scope data>] {
+    // Note that this quietly relies on flow-sensitive scope argument
+    // inference.
+    var matches = [RawSpan]()
+    search(in: data) { matches.append($0) }
+    return matches
+  }
 }
 ```
 
 This implementation uses a heap-allocated array to store the prefix lengths.
 If we wanted to instead use a temporary array from the current stack, we could easily do so, and the matcher would just need a second scope parameter for the scope of that allocation.
 Clients asking for the key data would still be able to get it back with its original scope.
+
+While library types like `Array` and `Span` do not currently support `~Escapable` elements, this proposal should partially unblock that adoption.
+Some types may require additional work to fully unblock; see the section on [library adoption](#library-adoption).
 
 ## Detailed design
 
