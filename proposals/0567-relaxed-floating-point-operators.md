@@ -159,6 +159,8 @@ We introduce six new protocol requirements for types conforming to `FloatingPoin
 
 For each of the concrete floating-point types in the standard library, we provide an implementation that uses the newly-introduced `f[op]_relaxed` builtins, which expand to `fadd`, `fsub`, or `fmul` LLVM IR nodes with the "reassociate", "contract" and "no signed zeros" flags set. These license the compiler to reassociate expressions and form fused multiply-adds fairly generally.
 
+We also define the same operators on `SIMD<Element>` when `Element: FloatingPoint`. These operators are slightly less important on SIMD than they are on scalar types, because we don't need to license autovectorization for code that is already vectorized, but they still enable adaptive FMA formation, which is quite valuable in and of itself.
+
 ## Source compatibility
 
 Minimal effect on source compatibility.
