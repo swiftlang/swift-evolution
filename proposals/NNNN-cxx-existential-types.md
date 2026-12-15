@@ -1,6 +1,6 @@
 # C++ existential types
 
-* Proposal: [SE-0572](0572-cxx-existential-types.md)
+* Proposal: [SE-NNNN](NNNN-cxx-existential-types.md)
 * Authors: [Adam Cmiel](https://github.com/AdamCmiel)
 * Review Manager: TBD
 * Status: **Awaiting review**
@@ -13,6 +13,7 @@
   [swiftlang/swift#95086](https://github.com/swiftlang/swift/pull/95086),
   [swiftlang/swift#95091](https://github.com/swiftlang/swift/pull/95091)
 * Experimental Feature Flag: `CxxExistentialInterop`
+* Review: ([pitch](https://forums.swift.org/t/protocol-existential-wrappers-in-c-generated-header/88116))
 
 ## Motivation
 
