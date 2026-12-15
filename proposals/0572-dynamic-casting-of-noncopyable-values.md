@@ -34,7 +34,7 @@ noncopyable types in general.
 For example, the following code compiles with Swift 6.4 then
 traps at runtime because the runtime will attempt to needlessly copy the
 noncopyable value:
-```
+```swift
 func test(_ x: consuming any P & ~Copyable) -> Int {
   switch x {
   case is NCType:
@@ -59,7 +59,7 @@ effect.)
 
 Note: Throughout the following,
 we'll use these common types and protocols:
-```
+```swift
 // P and Q don't require Copyable
 protocol P: ~Copyable {}
 protocol Q<T>: ~Copyable { associatedtype T }
@@ -79,7 +79,7 @@ With that context,
 consider a noncopyable existential `box` defined with one
 of the following types:
 
-```
+```swift
 // Simple opaque existential
 let box: any ~Copyable
 // Noncopyable protocol existential
@@ -93,7 +93,7 @@ let box: any Q<Int> & ~Copyable
 Type testing operations always borrow their argument
 (previously they would consume owned arguments):
 
-```
+```swift
 let t = type(of: box)
 // `box` still exists after the above expression
 // regardless of whether it's Copyable or not
@@ -105,7 +105,7 @@ In contrast, the `is` operator requires runtime support.
 A new runtime entry point supports borrowing type
 testing:
 
-```
+```swift
 let a = box is Both
 // `box` still exists after the above expression
 // regardless of whether the test was true or false
@@ -118,7 +118,7 @@ values when casts succeed.
 This means that the source value is still available
 in `else` clauses:
 
-```
+```swift
 if case let x as NCType = box {
   // `box` is destroyed in order to construct `x`
 } else {
@@ -128,7 +128,7 @@ if case let x as NCType = box {
 // `box` not alive after above
 ```
 
-```
+```swift
 if let x = box as? NCType {
   // `box` is destroyed in order to construct `x`
 } else {
@@ -138,7 +138,7 @@ if let x = box as? NCType {
 // `box` not alive after above
 ```
 
-```
+```swift
 if let x = x as? NCType {
   // Outer `x` is destroyed to construct inner `x`
 } else {
@@ -162,7 +162,7 @@ when they do match, borrowing switches can perform type tests
 without consuming, but cannot bind the converted result from
 a noncopyable source value:
 
-```
+```swift
 switch box { // borrowing by default!
 case is NCType:
   // `box` still exists at entry to this block
@@ -179,7 +179,7 @@ default:
 Consuming switches can handle most pattern matching operations.
 There are however a few limitations described in "Known Issues" below.
 
-```
+```swift
 switch consume box { // consuming!
 case is NCType:
   // `box` not available here
@@ -267,7 +267,7 @@ although we do not expect these to cause serious problems.
 Because `is` tests no longer consume noncopyable values,
 the few examples that did work in Swift 6.4 may see
 deinitializers run at a different time:
-```
+```swift
  let x: any P & ~Copyable = NCType()
  if case is NCType = x { // 6.4: `x` consumed here, deinitializer runs
    ...
@@ -280,11 +280,11 @@ deinitializers run at a different time:
 
 In Swift 6.4, a nested pattern that casts a noncopyable payload to
 a Copyable existential, such as
-```
+```swift
 if case .some(let v as any P) = o
 ```
 or
-```
+```swift
 if case .one(is any P) = e
 ```
 reports a match even though `any P` can never hold the payload.
@@ -305,7 +305,7 @@ sufficiently new.
 
 Here's another pattern that requires an availability
 annotation:
-```
+```swift
 func unwrap(_ o: consuming (any P & ~Copyable)?) -> Int {
   if case .some(let v as NCType) = o { return v.tag }
   return -1
@@ -365,7 +365,7 @@ and so are deliberately omitted from this proposal.
 #### More ergonomic `default` handling
 
 This behavior may surprise people:
-```
+```swift
 switch consume box {
 case is NCType: ...
 case let x as OtherNC: ...
@@ -380,7 +380,7 @@ on entry to the `switch` statement.
 
 The workaround is to use an irrefutable binding to
 capture the original value:
-```
+```swift
 switch consume box {
 case is NCType: ...
 case let x as OtherNC: ...
@@ -407,7 +407,7 @@ However, in specific cases it may be possible to do better.
 
 For example, if you start with an existential `box`,
 we might someday be able to support:
-```
+```swift
 let box: any P & ~Copyable
 if let x = box as? NCType {
   // `x` is borrowed directly from `box`
