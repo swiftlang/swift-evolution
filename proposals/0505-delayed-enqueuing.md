@@ -11,6 +11,7 @@
   ([third pitch](https://forums.swift.org/t/pitch-3-custom-main-and-global-executors/80638))
   ([review](https://forums.swift.org/t/se-0505-delayed-enqueuing-for-executors/84157)) ([returned for revision](https://forums.swift.org/t/returned-for-revision-se-0505-delayed-enqueuing-for-executors/84705))
   ([fourth pitch](https://forums.swift.org/t/pitch-4-delayed-enqueuing-for-executors/87918))
+  ([fifth pitch](https://forums.swift.org/t/pitch-5-delayed-enqueuing-for-executors/91731))
 
 ## Introduction
 
