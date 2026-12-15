@@ -96,18 +96,20 @@ package, i.e. the pins in `Package.resolved`. If dependencies have not been
 resolved yet, the command resolves them first, as other `swift package`
 subcommands do. It does not build anything.
 
-The graph is loaded with all traits enabled (as with `--enable-all-traits`), and
-platform conditions are not evaluated, so packages that are only reachable in
-another configuration are audited too: a vulnerability may affect a
-configuration other than the one used locally. Dependency paths and
-requirements are taken from this graph.
+Traits are handled as in every other `swift package` subcommand: the graph is
+resolved and loaded with the root package's default traits, unless
+`--traits`, `--enable-all-traits`, or `--disable-default-traits` is passed.
+Dependencies that are only reachable through a trait that is not enabled are
+not audited. Which dependencies are audited therefore depends only on these
+options, not on what `Package.resolved` happens to contain. To audit every
+trait configuration, for example in CI, pass `--enable-all-traits`; as with
+`swift package resolve --enable-all-traits`, this resolves and pins the
+dependencies of all traits first.
 
-Auditing never changes an existing `Package.resolved`. A dependency that is
-only reachable through a trait that is not enabled is therefore audited only
-if it is already pinned (for example after
-`swift package resolve --enable-all-traits`). Otherwise the command audits the
-graph for the enabled traits and prints a warning that such dependencies were
-not audited.
+Platform conditions are not evaluated, so a dependency that is used only on
+another platform is audited too: a vulnerability may affect a platform other
+than the one used locally. Dependency paths and requirements are taken from
+this graph.
 
 Each pin is classified by how it was resolved:
 
@@ -117,6 +119,16 @@ Each pin is classified by how it was resolved:
 | Registry (`scope.name`) | The registry that provided it, and the OSV-compatible database through its repository URLs |
 | Source control, branch- or revision-based | OSV-compatible database by commit, when supported; otherwise reported as *unchecked* |
 | Local (path) dependency | Not audited; reported as *unchecked* |
+
+Packages are looked up by the location they were declared with. If a
+[dependency mirror][SE-0219] is configured, the original location is used,
+because advisories describe the original package. As a consequence:
+
+* A fork is a different package. Advisories published for the upstream package
+  are not matched against a fork, which can cause false negatives.
+* For a repository that was renamed or transferred, the location written in
+  the manifest is used. An advisory published under the new location is not
+  matched until the manifest is updated.
 
 ### Advisory sources
 
@@ -155,8 +167,63 @@ The default database is `https://api.osv.dev`. It can be changed with
   by a server, so branch- and revision-based pins are reported as *unchecked*
   when a local database is used.
 
-The setting can also be persisted with `swift package config`, at the package or
-user level, in the same way as registry configuration.
+The setting can also be persisted with `swift package config` (see
+[Configuration](#configuration)).
+
+Records with a `withdrawn` timestamp are ignored, whether they come from a
+server or a local database. A withdrawn advisory therefore no longer appears in
+the next audit, and one that is restored appears again. The command keeps no
+history of its own.
+
+#### Choice of the default database
+
+[osv.dev] is proposed as the default for the following reasons:
+
+* It already contains the reviewed Swift advisories of the GitHub Advisory
+  Database under the `SwiftURL` ecosystem, so no new database has to be built
+  or maintained for Swift.
+* It serves records in the OSV format, which this proposal uses as its only
+  data model, and its API answers a whole dependency graph in one
+  `querybatch` request.
+* It is free to use and needs no account or token, so the command works the
+  same on a developer's machine and in any CI system.
+* The service is open source, and its data can be downloaded for offline use,
+  which makes the local database option possible.
+
+The alternatives are discussed under
+[Alternatives considered](#a-different-default-database-or-none).
+
+#### Consent before contacting a third-party database
+
+Querying a database sends the names and versions of dependencies to it (see
+[Security](#security)). Even the names alone can reveal what a team is
+building, so SwiftPM does not send them to a third party without the user's
+consent:
+
+* Every run prints the advisory sources it contacts before sending anything.
+* If no database was passed with `--advisory-database` or configured with
+  `swift package config`, and the default database would be used, the command
+  asks for confirmation when it runs in an interactive terminal. If the user
+  agrees, the choice is saved in the user-level configuration, as with
+  `swift package config set-advisory-database https://api.osv.dev --global`,
+  so the question is asked only once.
+* When the command is not interactive, for example in CI, it fails with a
+  message that explains how to configure a database instead of asking.
+* Passing `--advisory-database` or configuring a database counts as consent.
+  CI can therefore consent once, either in the package-level configuration
+  (`.swiftpm/configuration/audit.json`) or with `--advisory-database` in its
+  script, rather than with a separate consent flag.
+
+Registry advisories are queried only from the registry that already serves the
+package, so they need no separate consent.
+
+#### Unreachable databases
+
+If a database cannot be reached or returns an error, the command fails with
+exit status 1 and names the source that failed. It never falls back to another
+database silently, and it never reports packages as free of vulnerabilities
+when their source could not be queried. Users who need to audit without
+network access can use a local database (a `file` URL).
 
 #### Package registry
 
@@ -251,6 +318,8 @@ OPTIONS:
                           (default: low).
   --format <text|json>    Output format (default: text).
   --ignore <id>           Ignore an advisory by ID or alias. Can be repeated.
+  --primary-id <osv|cve>  Which identifier to show first for each finding
+                          (default: osv).
   --fail-on-unchecked     Fail if any package could not be checked.
   --advisory-database <url>
                           OSV-compatible database to query.
@@ -259,8 +328,8 @@ OPTIONS:
                           Do not query package registries for advisories.
 ```
 
-For each finding, the text output shows the severity, the advisory ID and its
-CVE and GHSA aliases (the JSON output contains all aliases), the summary, the package identity and resolved version, every
+For each finding, the text output shows the severity, the finding's ID and the
+advisory's CVE and GHSA aliases (the JSON output contains all aliases), the summary, the package identity and resolved version, every
 dependency path from the root package to the vulnerable package, the patched
 versions, a link to the advisory, and a *fix classification*:
 
@@ -312,6 +381,7 @@ output:
   "version": 1,
   "scannedPackages": 14,
   "findings": [{
+    "id": "GHSA-xxxx-xxxx-xxxx",
     "package": { "identity": "regex", "location": "https://github.com/example/RegEx", "kind": "remoteSourceControl", "version": "1.4.2" },
     "advisory": { /* the OSV record */ },
     "severity": "high",
@@ -328,15 +398,34 @@ output:
 }
 ```
 
+The `advisory` field contains the OSV record unchanged, so that it can be
+processed by other OSV tooling. The `id` field identifies the finding and is
+chosen by `--primary-id`:
+
+* `osv` (the default): the `id` of the OSV record.
+* `cve`: a CVE alias of the advisory, so that the output can be keyed the same
+  way as vulnerability management systems that use CVE IDs. If the advisory has
+  no CVE alias, the `id` of the OSV record is used. If it has more than one,
+  the lowest CVE ID is used, so that the result is stable between runs.
+
+The text output shows the same ID first. `--ignore` accepts any ID or alias of
+an advisory regardless of this option.
+
 The `version` field allows the format to evolve compatibly.
 
 ### `swift package audit fix`
 
 ```
-USAGE: swift package audit fix [<options>]
+USAGE: swift package audit fix [<options>] [<package> ...]
+
+ARGUMENTS:
+  <package>               Only fix findings in these packages, given by
+                          identity, as with `swift package update`.
 
 OPTIONS:
   --dry-run               Show the planned changes without applying them.
+  --verify                Audit the package graph again after applying the
+                          changes.
   --allow-manifest-changes
                           Allow changing dependency requirements in the root
                           Package.swift.
@@ -346,7 +435,8 @@ OPTIONS:
 ```
 
 The command first performs an audit, then handles each finding at or above the
-threshold according to its fix classification:
+threshold according to its fix classification. If packages are given, only the
+findings in those packages are handled, and the others are left unchanged:
 
 1. **update**: the vulnerable packages are updated within their current
    requirements, with the same semantics as `swift package update <package>`:
@@ -363,11 +453,15 @@ threshold according to its fix classification:
 3. **upstream** and **none**: nothing is changed; the command explains what
    blocks the fix.
 
-After applying changes, the command re-resolves the graph and audits it again.
-It reports the changes made and the remaining findings, and its exit status
-follows the same rules as `swift package audit`, based on the remaining
-findings. A resolution failure leaves `Package.resolved` and `Package.swift`
-unchanged.
+The command reports the changes it made and the findings it could not fix. Its
+exit status is 0 if all planned changes were applied, even if some findings
+could not be fixed, and 1 if they could not be applied; a resolution failure
+leaves `Package.resolved` and `Package.swift` unchanged. This lets a CI job that
+fixes one package succeed even though other findings remain.
+
+With `--verify`, the command then re-resolves the graph and audits it again,
+and its exit status follows the same rules as `swift package audit`, based on
+the remaining findings.
 
 With `--dry-run`, nothing is written and the planned changes are printed.
 
@@ -385,7 +479,39 @@ Would update https://github.com/example/RegEx 1.4.2 -> 1.5.0 (Package.resolved)
 Would add https://github.com/example/Unicode 1.0.0 (Package.resolved)
 ```
 
-Packages added this way are covered by the audit that runs after the fix.
+Packages added this way are audited when `--verify` is passed, or by the next
+`swift package audit`.
+
+### Configuration
+
+The advisory database can be persisted with three new subcommands of
+`swift package config`, which follow the existing mirror subcommands:
+
+```
+swift package config set-advisory-database [--global] <url>
+swift package config unset-advisory-database [--global]
+swift package config get-advisory-database [--global]
+```
+
+* `set-advisory-database` stores the database URL. It accepts the same `https`
+  and `file` URLs as `--advisory-database`.
+* `unset-advisory-database` removes the stored URL.
+* `get-advisory-database` prints the database that `swift package audit` would
+  use, which is the default database if none is stored.
+
+Without `--global`, the setting is stored for the package in
+`.swiftpm/configuration/audit.json`. With `--global`, it is stored for the
+user in `audit.json` in the user-level SwiftPM configuration directory, next to
+the user-level `registries.json`, and applies to every package.
+The package-level setting takes precedence over the user-level one, and
+`--advisory-database` takes precedence over both. The file has the following
+format:
+
+```json
+{
+  "advisoryDatabase": "https://osv.internal.example.com"
+}
+```
 
 ## Security
 
@@ -396,9 +522,12 @@ several implications of its own.
   and versions of dependencies to the advisory sources. For private
   dependencies, this can reveal their names and repository locations to a third
   party. SwiftPM never contacts an advisory source except when one of the
-  `audit` subcommands is run explicitly; the default database is documented;
-  and organizations can use `--advisory-database` with an internal mirror or a
-  local file to keep this information in-house. Registry queries go only to the
+  `audit` subcommands is run explicitly, prints the sources it contacts, and
+  asks for consent before using the default third-party database (see
+  [Consent before contacting a third-party database](#consent-before-contacting-a-third-party-database)).
+  Only package names and versions are sent; dependency paths and the shape of
+  the graph are not. Organizations can use `--advisory-database` with an
+  internal mirror or a local file to keep this information in-house. Registry queries go only to the
   registry that already serves the package, with its configured credentials.
 * **Trust in advisory data.** A malicious or compromised advisory source can
   cause false negatives (hiding a vulnerability) or false positives. The
@@ -431,6 +560,22 @@ However, a registry may host packages that have no public repository, and a
 registry operator (for example, within a company) is in the best position to
 publish advisories for the packages it serves. SE-0292 already anticipated the
 registry as an advisory source.
+
+### A different default database, or none
+
+* **No default.** Requiring every user to configure a database before the first
+  run avoids sending anything to a third party by default, but almost every
+  user would then configure the same public database by hand. Asking for
+  consent once gives the same protection with less friction.
+* **The GitHub Advisory Database API.** It contains the same reviewed
+  advisories, but its API requires a GitHub token and has its own query format
+  instead of the OSV API. Its records are already included in osv.dev, which
+  also aggregates other sources.
+* **A database operated by the Swift project.** It would give the project
+  control over the data, but would require new infrastructure and curation,
+  while the same records already exist in osv.dev. An organization or the
+  Swift project can still run an OSV-compatible server and make it the
+  configured database.
 
 ### Only supporting registries
 
@@ -472,8 +617,11 @@ established meaning in other package managers (`npm audit`, `cargo audit`).
   ignored advisories with a reason and an expiry date, so that a team shares
   the same decisions in local and CI runs.
 * **SARIF output** for integration with code scanning services.
-* **Per-product auditing** that reuses the product-level dependency analysis
-  of SE-0509 to audit only what a given product links.
+* **Per-product auditing** (`--product`) that reuses the product-level
+  dependency analysis of SE-0509 to audit only what a given product links, for
+  example in a monorepo. Sharing the step that SE-0509 uses to collect the
+  graph would also keep the dependencies in SBOMs and in audit reports
+  consistent.
 * **Auditing Xcode projects** by accepting the path of a `Package.resolved`
   file that is not next to a `Package.swift`.
 * **Advisory warnings during resolution**, opt-in through configuration.
@@ -483,8 +631,9 @@ established meaning in other package managers (`npm audit`, `cargo audit`).
 
 ## Open questions
 
-* Should the default advisory database be `osv.dev`, or should SwiftPM require
-  the user to configure a database before the first run?
+* Is asking for consent once (see
+  [Consent before contacting a third-party database](#consent-before-contacting-a-third-party-database))
+  enough, or should SwiftPM have no default database at all?
 * Should advisories for registry packages be published in OSV databases under
   a new ecosystem (for example `SwiftRegistry`), and if so, should this
   proposal define it?
@@ -497,6 +646,7 @@ established meaning in other package managers (`npm audit`, `cargo audit`).
 [OSV-export]: https://google.github.io/osv.dev/data/#data-dumps
 [osv.dev]: https://osv.dev
 [GHSA]: https://github.com/advisories
+[SE-0219]: 0219-package-manager-dependency-mirroring.md
 [SE-0292]: 0292-package-registry-service.md
 [SE-0301]: 0301-package-editing-commands.md
 [SE-0391]: 0391-package-registry-publish.md
