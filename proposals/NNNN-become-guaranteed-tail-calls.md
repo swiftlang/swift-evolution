@@ -194,17 +194,33 @@ statement → become-statement ';'?
 become-statement → 'become' expression
 ```
 
-`become` is a contextual keyword. It begins a `become` statement only when it
-appears at the start of a statement and is followed by an expression on the
-same line. In every other position it is an ordinary identifier, in the same
-way as `then` from [SE-0380](0380-if-switch-expressions.md). The following
-keep their existing meaning:
+`become` is a contextual keyword, like `discard` from
+[SE-0390](0390-noncopyable-structs-and-enums.md). It begins a `become`
+statement only when it appears at the start of a statement and the next token
+is on the same line and is one of:
+
+- an identifier, such as `step` in `become step(n)`;
+- `self`, `Self` or `super`;
+- `try` or `await`;
+- a `$`-prefixed identifier, such as `$0`.
+
+These are the tokens a call normally starts with. A call that starts
+differently, such as the implicit member call `.make(n)`, can be written with
+an explicit base, as in `become Self.make(n)`. In every other position,
+`become` is an ordinary identifier, so the following keep their existing
+meaning:
 
 ```swift
 become(x)          // a call to a function named 'become'
+become (x)         // the same call, written with a space
 become.value       // a member of a value named 'become'
+become .value      // the same member, written with a space
+become[0]          // a subscript of a value named 'become'
+become [0]         // the same subscript, written with a space
 become = 2         // an assignment to a variable named 'become'
 become { ... }     // a call with a trailing closure
+become             // a value named 'become', followed by
+f()                // a separate call on the next line
 ```
 
 A `become` statement may not have a statement label. As with `return`, labels
@@ -243,8 +259,8 @@ restrictions on accessors and `async` functions.
 
 ### The operand
 
-The operand of `become` must be a function call. It may be preceded by `try`,
-and it is type-checked against the function's result type. Unlike the operand
+The operand of `become` must be a function call. It may be preceded by `try`
+or `await` and it is type-checked against the function's result type. Unlike the operand
 of a `return`, the call's result must *be* the function's result. Nothing may
 be applied to it after the call, so each of these is an error:
 
@@ -930,9 +946,10 @@ Embedded Swift.
 
 `become` is a contextual keyword. Existing code that uses `become` as the name
 of a function, variable, property or type keeps its meaning, as shown in the
-grammar section. A `become` statement only begins where the existing grammar
-has an identifier followed by an expression on the same line, as in
-`become f(x)`. That is never valid Swift today. 
+grammar section. A `become` statement only begins where `become` is followed,
+on the same line, by an identifier, `self`, `Self`, `super`, `try`, `await` or
+a `$`-prefixed identifier, as in `become f(x)`. Two adjacent expressions on the
+same line are an error, so no code that compiles today is affected.
 
 Replacing `return` with `become` is not only a change in stack use. `become`
 does not consider overloads whose result or thrown error would need a
@@ -1001,9 +1018,11 @@ without changing the method's declared convention.
 
 Asynchronous functions already make their continuations with guaranteed tail
 calls, using a convention in which the callee removes its own stack arguments,
-like `tail`. `become` between `async` functions would fit that model
-naturally, as would `become` between property or subscript accessors of the
-same kind.
+like `tail`. `become` between `async` functions, written
+`become await f()`, would fit that model naturally, as would `become` between
+property or subscript accessors of the same kind. The grammar already treats
+`become await` as the start of a `become` statement, so supporting it would not
+change how any code parses.
 
 ### A `preserveNone` calling convention for interpreter handlers
 
