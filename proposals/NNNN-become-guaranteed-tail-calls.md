@@ -23,7 +23,7 @@ is an interpreter. Each opcode is implemented by a handler function, and every
 handler ends by looking up the handler for the next opcode and jumping to it:
 
 ```swift
-typealias Handler = @convention(thin) (inout Interpreter, Int) -> Int
+typealias Handler = (inout Interpreter, Int) -> Int
 
 func opAdd(_ vm: inout Interpreter, _ pc: Int) -> Int {
   vm.push(vm.pop() &+ vm.pop())
@@ -88,11 +88,25 @@ mutually recursive algorithms whose recursion depth depends on the input.
 
 ## Proposed solution
 
-This proposal adds a `become` statement. `become` is followed by a call. It
-ends the current function, makes the call, and returns the call's result to
-the current function's caller:
+This proposal adds two things:
+
+- a `become` statement. `become` is followed by a call. It ends the current
+  function, makes the call, and returns the call's result to the current
+  function's caller;
+- a `tail` calling convention, written `@convention(calling: tail)` on a
+  function, closure or function type. Functions that use it can `become` one
+  another more freely than under Swift's default calling convention, including
+  through function values such as the entries of a handler table.
+
+Together they let the interpreter from the motivation dispatch from one handler
+to the next with guaranteed tail calls:
 
 ```swift
+typealias Handler = @convention(calling: tail) (inout Interpreter, Int) -> Int
+
+let handlers: [Handler] = [opPush, opAdd, opHalt]
+
+@convention(calling: tail)
 func opAdd(_ vm: inout Interpreter, _ pc: Int) -> Int {
   vm.push(vm.pop() &+ vm.pop())
   become handlers[vm.opcode(at: pc + 1)](&vm, pc + 1)
@@ -147,12 +161,12 @@ func sum(_ total: inout Int, _ n: Int) -> Int {
 }
 ```
 
-Under Swift's default calling convention, a tail call also requires the callee
-to take the same parameters as the caller, and a method can only tail call a
-method on `self`. A function, closure or function type can opt into the `tail`
-calling convention, which lifts those restrictions. This makes it possible, for
-example, to compile a program into a table of closures that tail call each
-other:
+Under Swift's default calling convention, a tail call requires the callee to
+take the same parameters as the caller and to be a function rather than a
+closure value, and a method can only tail call a method on `self`. The `tail`
+convention lifts those restrictions. That is what allows the handler table
+above. It also makes it possible, for example, to compile a program into
+closures that tail call each other:
 
 ```swift
 typealias Instruction = @convention(calling: tail) (Program, Int, Int) -> Int
@@ -434,8 +448,7 @@ It follows that each argument of the call must be one of the following:
 
 - a value whose ownership passes to the callee: an owned value passed to a
   `consuming` parameter, including through `consume`;
-- a value of a trivial type, such as an `Int`, an `UnsafePointer`, or a
-  `@convention(thin)` function;
+- a value of a trivial type, such as an `Int` or an `UnsafePointer`;
 - a parameter of the enclosing function, or part of one, passed on as a
   borrowing or `inout` argument. Such a parameter is owned by the caller's
   caller and remains valid throughout the call. Its storage is not owned by
@@ -519,9 +532,9 @@ context. The following rule is portable. A `become` compiles on every platform
 when:
 
 - the callee is the same kind of function as the caller: a free or static
-  function, or a `@convention(thin)` function value, calling another; or a
-  method calling a method **on the same `self` instance** (such as
-  self-recursion or calling a base or helper method on `self`);
+  function calling another; or a method calling a method **on the same `self`
+  instance** (such as self-recursion or calling a base or helper method on
+  `self`);
 - the callee has the same generic signature as the caller, so that it takes
   the same generic metadata and witness tables;
 - its parameters have the same types as the caller's, once its generic
@@ -588,7 +601,6 @@ calling-convention → 'tail'
 
 ```swift
 typealias Handler = @convention(calling: tail) (inout Machine, Int) -> Int
-typealias ThinHandler = @convention(thin, calling: tail) (Int, Int) -> Int
 
 @convention(calling: tail)
 func dispatch(_ m: inout Machine, _ pc: Int) -> Int { ... }
@@ -1106,7 +1118,7 @@ attribute. The alternatives considered were:
   of attributes, such as `@callingConvention(tail) @convention(c)`, instead of
   invalid arguments of one.
 - **An unlabeled argument**, as in `@convention(tail)` and
-  `@convention(thin, tail)`. A single argument would then name either a
+  `@convention(swift, tail)`. A single argument would then name either a
   representation or a calling convention depending on the word, and the
   existing second argument, `cType:`, is labeled.
 - **A different label.** `cc:` is short but is compiler jargon.
