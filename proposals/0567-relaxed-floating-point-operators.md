@@ -13,7 +13,7 @@ Define operators on floating-point types that permit the compiler to apply "norm
 
 ## Motivation
 Consider the following function:
-```
+```swift
 func foo(a: Float, b: Float, c: Float, d: Float) -> Float {
   a*b + c + d
 }
@@ -21,7 +21,7 @@ func foo(a: Float, b: Float, c: Float, d: Float) -> Float {
 Evaluating the result expression requires three operations: a multiply and two adds, and all three are serially dependent. If we assume that a floating-point add and multiply both take n cycles¹, the latency of the expression as a whole will be 3n cycles.
 
 If we, the programmer, transform the function as follows:
-```
+```swift
 func foo2(a: Float, b: Float, c: Float, d: Float) -> Float {
   a*b + (c + d)
 }
@@ -29,7 +29,7 @@ func foo2(a: Float, b: Float, c: Float, d: Float) -> Float {
 then it still requires three operations, but they are no longer serially dependent. The multiply and the parenthesized add can be evaluated simultaneously, so the latency of evaluating the expression as a whole is now only 2n cycles--that's a 33% improvement.
 
 If we happen to be targeting a CPU with a fused multiply-add instruction, we could rewrite the function as:
-```
+```swift
 func foo3(a: Float, b: Float, c: Float, d: Float) -> Float {
   (c + d).addingProduct(a, b)
 }
@@ -52,7 +52,7 @@ Introduce six new operators on `FloatingPoint`: `&+`, `&-`, `&*`, `&+=`, `&-=`, 
 Programmers are then able to use these new operators to opt-in to relaxed floating-point arithmetic on a case-by-case basis, without any file-level or module-level flag or state. Copying expressions from one file into another preservers their meaning, so behavior does not subtly change in ways that might be hard to predict.
 
 The performance benefits of doing this can be quite large, because reassociation in particular tends to unlock vectorization where it would otherwise not be possible. Consider computing a dot product:
-```
+```swift
 func dot(_ a: Span<Float>, _ b: Span<Float>) -> Float {
   precondition(a.count == b.count)
   return a.indices.reduce(into: 0) { accum, index in
@@ -61,7 +61,7 @@ func dot(_ a: Span<Float>, _ b: Span<Float>) -> Float {
 }
 ```
 This generates the following main loop:
-```
+```armasm
 loop:
     ldp     q1, q2, [x9,  #-0x20]
     ldp     q3, q4, [x9], #0x40
@@ -106,7 +106,7 @@ loop:
 This is not great. It has a total serial dependency on the accumulator, so it will run at a speed of at most one element per add latency.
 
 If we make no changes other than adopting the new operators:
-```
+```swift
 func dot(_ a: Span<Float>, _ b: Span<Float>) -> Float {
   precondition(a.count == b.count)
   return a.indices.reduce(into: 0) { accum, index in
@@ -115,7 +115,7 @@ func dot(_ a: Span<Float>, _ b: Span<Float>) -> Float {
 }
 ```
 then we get the following:
-```
+```armasm
     ldp     q4,  q5,  [x10, #-0x20]
     ldp     q6,  q7,  [x10],#0x40
     ldp     q16, q17, [x11, #-0x20]
@@ -134,7 +134,7 @@ You may note that the loop is also quite a bit smaller! This is _sometimes_, but
 Somewhat counterintuitively, the relaxed dot product is actually _more accurate_ on average (in that for most real-world input distributions, the average rounding error of the result computed this way will be smaller than than the average rounding error of the result computed with strict FP operations). The precise analysis of why this happens is a little bit subtle, but a handwavy sketch is easy to state: because reassociation licenses the compiler to use multiple accumulators instead of a single accumulator, the maximum magnitude of the value in each accumulator tends to stay smaller. Because rounding errors in an addition are proportional to the magnitude of the arguments, this means that most of the rounding errors are smaller, and so the total error is smaller.
 
 So it's faster, smaller code size, and produces a more accurate result! Why don't we just make the normal `*` and `+` operator behave this way? Because it will generate different results on different targets, resulting in hard to diagnose bugs in some cases. For instance, if I compile the above loop for apple-macos26-x86_64, I get:
-```
+```x86asm
 loop:
     movups   (%rdi,%rcx,4), %xmm2
     movups 16(%rdi,%rcx,4), %xmm3
