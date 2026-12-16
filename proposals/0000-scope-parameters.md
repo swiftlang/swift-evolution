@@ -1117,15 +1117,15 @@ Additionally, `Span`, `MutableSpan`, and `OutputSpan` are all generalized to per
 The type parameters of `Span` and `Ref` are `narrowable`; the others are not.
 
 ```swift
-struct RawSpan<scope s> { ... }
-struct MutableRawSpan<scope s> { ... }
+struct RawSpan<scope elements> { ... }
+struct MutableRawSpan<scope elements> { ... }
 
-struct Span<scope s, narrowable Element: ~Copyable & ~Escapable> { ... }
-struct MutableSpan<scope s, Element: ~Copyable & ~Escapable> { ... }
-struct OutputSpan<scope s, Element: ~Copyable & ~Escapable> { ... }
+struct Span<scope elements, narrowable Element: ~Copyable & ~Escapable> { ... }
+struct MutableSpan<scope elements, Element: ~Copyable & ~Escapable> { ... }
+struct OutputSpan<scope elements, Element: ~Copyable & ~Escapable> { ... }
 
-struct Ref<scope s, narrowable Value: ~Copyable & ~Escapable> { ... }
-struct MutableRef<scope s, Value: ~Copyable & ~Escapable> { ... }
+struct Ref<scope value, narrowable Value: ~Copyable & ~Escapable> { ... }
+struct MutableRef<scope value, Value: ~Copyable & ~Escapable> { ... }
 ```
 
 #### `UniqueArray`
@@ -1222,43 +1222,54 @@ protocol ElementSource {
 `SpanConcatenation` could then still conform to `ElementSource`, using `Span<firstScope ^ secondScope, Element>` as its `Container` associated type.
 This has different trade-offs and possibilities.
 
+### Addressable value and scope parameters
+
+Swift defaults to allowing borrowed values to be passed directly in registers.
+This can be a nice optimization, but it means that the address of the value cannot be taken without narrowing the scope of the borrow.
+This quietly affects the `Span(ofOne:)` initializer added by [SE-0551][], which can sometimes produce spans with an unexpectedly tight scope restriction because of this.
+
+We could leverage scope parameters to give us a convenient mechanism for implicitly and precisely propagating the requirement that a borrowed parameter be passed indirectly.
+We would need to carefully investigate the ABI implications of doing this, since we have some related rules already implemented in Swift's existing lifetime dependency model.
+Still, we can sketch out what this feature might look like.
+
+We would start by allowing a `borrowing` value parameter to be declared explicitly `@addressable`:
+
+```swift
+func createSpan<Element>(ofEither first: @addressable borrowing Element,
+                         or second: @addressable borrowing Element)
+  -> Span<scope first ^ scope second, Element>
+```
+
+A value parameter declared `@addressable` must be passed in a manner such that its address can be taken (e.g. by `Span(ofOne:)`) with the same scope as the parameter.
+`@addressable` is therefore part of the type of the function and changes its ABI.
+
+We would provide `@addressable` on parameters out of the general principle that important things should always have a way to spell them explicitly.
+However, our goal would be to never need to write it explicitly on value parameters.
+Instead, it should always be inferrable from the signature of the function by recognizing that specific scope arguments require addressability for any associated borrows.
+This works in a manner similar to scope constraint inference.
+
+Types could explicitly declare their scope parameters to be `@addressable`:
+
+```swift
+struct Span<@addressable scope elements, Element> { ... }
+```
+
+In the signature of a function, initializer, or subscript, if the access scope of a `borrowing` parameter resolves to a scope parameter `p`, and there is a scope argument somewhere in the signature that corresponds to an `@addressable` scope parameter and which contains `p`, then the `borrowing` parameter would be implicitly `@addressable`.
+
+A scope argument "contains" a scope `p` if it is a reference to `p` or an intersection of scope arguments, one of which contains `p`.
+
+The scope parameters of all the `Span` types would be `@addressable`.
+Ideally this would be inferred for other types that store spans internally, but this is tricky; we generally try not infer things about type parameters from the contents of a type definition this way.
 
 
 ## Alternatives considered
 
-Describe alternative approaches to addressing the same problem.
-This is an important part of most proposal documents.  Reviewers
-are often familiar with other approaches prior to review and may
-have reasons to prefer them.  This section is your first opportunity
-to try to convince them that your approach is the right one, and
-even if you don't fully succeed, you can help set the terms of the
-conversation and make the review a much more productive exchange
-of ideas.
+TODO
 
-You should be fair about other proposals, but you do not have to
-be neutral; after all, you are specifically proposing something
-else.  Describe any advantages these alternatives might have, but
-also be sure to explain the disadvantages that led you to prefer
-the approach in this proposal.
-
-You should update this section during the pitch phase to discuss
-any particularly interesting alternatives raised by the community.
-You do not need to list every idea raised during the pitch, just
-the ones you think raise points that are worth discussing.  Of course,
-if you decide the alternative is more compelling than what's in
-the current proposal, you should change the main proposal; be sure
-to then discuss your previous proposal in this section and explain
-why the new idea is better.
 
 ## Acknowledgments
 
-If significant changes or improvements suggested by members of the 
-community were incorporated into the proposal as it developed, take a
-moment here to thank them for their contributions. Swift evolution is a 
-collaborative process, and everyone's input should receive recognition!
-
-Generally, you should not acknowledge anyone who is listed as a
-co-author or as the review manager.
+The authors have talked to many people during the development of this design, but we'd like to especially call out our closest collaborators: Andrew Trick, Doug Gregor, Tim Kientzle, and Holly Borla.
 
 
 [SE-0377]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0377-parameter-ownership-modifiers.md
@@ -1266,6 +1277,7 @@ co-author or as the review manager.
 [SE-0447]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0447-span-access-shared-contiguous-storage.md
 [SE-0506]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0503-suppressed-associated-types.md
 [SE-0519]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0519-ref-mutableref-types.md
+[SE-0551]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0551-span-of-one.md
 [lifetime-dependencies]: https://forums.swift.org/t/experimental-support-for-lifetime-dependencies-in-swift-6-2-and-beyond/78638
 [scope-restrictions]: https://forums.swift.org/t/a-possible-type-based-model-for-scope-restrictions-on-escapable-types/88856
 [single-yield]: https://forums.swift.org/t/pitch-single-yield-functions/90319
