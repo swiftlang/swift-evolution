@@ -7,7 +7,7 @@
 * Implementation: [swiftlang/swift#91013](https://github.com/swiftlang/swift/pull/91013), [swiftlang/swift#94411](https://github.com/swiftlang/swift/pull/94411)
 * Upcoming Feature Flag: `ImportInlineArrays`
 * Previous Proposal: Subsetted out of [SE-0453 InlineArray, a fixed-size array](0453-vector.md)
-* Review: ([pitch](https://forums.swift.org/t/pitch-modernize-imported-c-arrays/88633))
+* Review: ([pitch](https://forums.swift.org/t/pitch-modernize-imported-c-arrays/88633))([review](https://forums.swift.org/t/se-0573-modernize-imported-c-arrays/91773))
 
 ## Summary of changes
 
