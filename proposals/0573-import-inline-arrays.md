@@ -1,9 +1,9 @@
 # Modernize imported C arrays
 
-* Proposal: [SE-NNNN](NNNN-modern-c-arrays.md)
+* Proposal: [SE-0573](0573-import-inline-arrays.md)
 * Authors: [Becca Royal-Gordon](https://github.com/beccadax)
-* Review Manager: TBD
-* Status: **Awaiting review**
+* Review Manager: [Doug Gregor](https://github.com/DougGregor)
+* Status: **Active review (December 16, 2026...January 6, 2027)**
 * Implementation: [swiftlang/swift#91013](https://github.com/swiftlang/swift/pull/91013), [swiftlang/swift#94411](https://github.com/swiftlang/swift/pull/94411)
 * Upcoming Feature Flag: `ImportInlineArrays`
 * Previous Proposal: Subsetted out of [SE-0453 InlineArray, a fixed-size array](0453-vector.md)
