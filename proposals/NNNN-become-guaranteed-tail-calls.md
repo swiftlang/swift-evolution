@@ -260,9 +260,10 @@ restrictions on accessors and `async` functions.
 ### The operand
 
 The operand of `become` must be a function call. It may be preceded by `try`
-or `await` and it is type-checked against the function's result type. Unlike the operand
-of a `return`, the call's result must *be* the function's result. Nothing may
-be applied to it after the call, so each of these is an error:
+or `await`, and it is type-checked as the operand of a `return` would be (see
+[Type checking and overload resolution](#type-checking-and-overload-resolution)).
+Unlike for a `return`, the call's result must *be* the function's result.
+Nothing may be applied to it after the call, so each of these is an error:
 
 ```swift
 func f() -> Int? {
@@ -289,26 +290,31 @@ a value loaded from a table of functions, as in the interpreter example above.
 
 ### Type checking and overload resolution
 
-The operand of a `return` is type-checked with the function's result type as
-its contextual type, and its value may be implicitly converted to that type.
-Every such conversion is code that runs after the call has produced its result,
-which `become` does not allow. The operand of a `become` is therefore
-type-checked with the requirement that the call's result type is *the same as*
-the function's result type. No implicit conversion of the result is considered,
-including:
+The operand of a `become` is type-checked exactly as the operand of a `return`
+would be: with the function's result type as its contextual type, and with the
+same overload resolution and inference of generic arguments. As a result,
+replacing `return` with `become`, or `become` with `return`, never changes
+which function is called. Either the same call is made, or the `become` is an
+error.
+
+Once the call has been resolved, the compiler checks that it needs no work
+after it returns. The operand of a `return` may be implicitly converted to the
+function's result type, but every such conversion is code that runs after the
+call has produced its result. A `become` whose call needs one is therefore an
+error. That includes:
 
 - wrapping the result in an optional;
 - implicitly force-unwrapping a result of implicitly unwrapped optional type
   (`T!`);
 - erasing the result to an existential type, or upcasting it to a superclass;
-- converting a `Never` result to the function's result type;
 - erasing a result whose type refers to an existential opened for the call,
   as in `become identity(x)` where `x` has type `any P` and `identity` is
   generic over `T: P`.
 
-For the same reason, a `become` never infers the underlying type of an opaque
-result type. Only a call whose result is that same opaque type is allowed, as
-in a recursive call:
+For the same reason, a `become` cannot provide the underlying type of an opaque
+result type, because its call's result would have to be converted to the
+opaque type. A call whose result is that same opaque type, such as a recursive
+call, needs no conversion:
 
 ```swift
 func countdown(_ n: Int) -> some P {
@@ -317,41 +323,31 @@ func countdown(_ n: Int) -> some P {
 }
 ```
 
-This equivalence requirement is part of overload resolution. It is not a check made after
-an overload has been chosen. An overload whose result would need a conversion
-is not a viable candidate for a `become` call. As a result, the type checker picks
-an overload that needs no conversion when there is one, even if it would have
-ranked another overload higher for the same expression after `return`:
+The check applies to the call that type checking chose, even when another
+overload would have needed no conversion:
 
 ```swift
 func lookup(_ key: Int) -> Int { ... }
 func lookup(_ key: Double) -> Int? { ... }
 
 func find(_ key: Double) -> Int? {
-  return lookup(1)   // calls lookup(_: Int), which the literal '1' prefers,
-                     // and wraps its result in an optional
-}
-
-func findTail(_ key: Double) -> Int? {
-  become lookup(1)   // calls lookup(_: Double); lookup(_: Int) is not a
-                     // candidate because its result would need a conversion
+  become lookup(1)
+  // error: 'become' call returns 'Int', which would have to be converted to
+  // 'Int?' after the call
 }
 ```
 
-So replacing `return` with `become` can change which function is called, and
-not only cause an error. When no candidate's result type matches exactly, the
-error names the call's result type and the function's result type, as in the
-example in the previous section. The same rule applies when the function
-returns `Void`: `become f()` chooses an overload of `f` that returns `Void`.
-The thrown error type takes part in overload resolution in the same way, as
-described in [Throwing calls](#throwing-calls).
+As with `return lookup(1)`, the literal `1` selects `lookup(_: Int)`, whose
+result would have to be wrapped in an optional. Writing `become lookup(1.0)`
+selects `lookup(_: Double)`, whose result needs no conversion.
 
-The callee's calling convention takes part in overload resolution in the same
-way. A `become` can only call a function that uses the enclosing function's
-calling convention (see [The `tail` calling convention](#the-tail-calling-convention)), so a candidate
-with a different convention is not viable for a `become` call. An ordinary
-call has no such requirement, so here too `return` and `become` can choose
-different overloads:
+The thrown error type and the callee's calling convention are checked in the
+same way, once the call has been resolved. A `become` is an error when its
+call's thrown error would need a conversion (see
+[Throwing calls](#throwing-calls)), or when the callee uses a different calling
+convention from the enclosing function (see
+[The `tail` calling convention](#the-tail-calling-convention)). Again, another
+overload that would have passed the check is not considered:
 
 ```swift
 func step(_ n: Int) -> Int { ... }
@@ -359,23 +355,17 @@ func step(_ n: Int) -> Int { ... }
 
 @convention(calling: tail)
 func run(_ n: Double) -> Int {
-  return step(1)   // calls step(_: Int), which the literal '1' prefers
-}
-
-@convention(calling: tail)
-func runTail(_ n: Double) -> Int {
-  become step(1)   // calls step(_: Double); step(_: Int) is not a candidate
-                   // because it uses the default calling convention
+  become step(1)
+  // error: 'become' cannot guarantee a tail call because the callee has a
+  // different calling convention from the caller
 }
 ```
 
-When no candidate has a matching convention, the call is diagnosed during
-type checking, with the error shown in [The `tail` calling convention](#the-tail-calling-convention).
-
-These rules apply only to the call's result, its thrown error and the callee's
+These checks apply only to the call's result, its thrown error and the callee's
 calling convention. Conversions of the arguments happen before the call and are
 type-checked as usual. They are still subject to the
-[signature compatibility](#signature-compatibility-and-calling-conventions) rule below.
+[signature compatibility](#signature-compatibility-and-calling-conventions)
+rule below.
 
 ### Throwing calls
 
@@ -403,26 +393,24 @@ call. Untyped `throws` is `throws(any Error)`, so:
 - a non-throwing call cannot be tail called from a throwing function, because a
   throwing function also reports to its caller whether it threw.
 
-Like the result type, the thrown error type is part of
-[overload resolution](#type-checking-and-overload-resolution). A candidate
-whose error would need a conversion is not viable, and a generic thrown error
-type is inferred to be exactly the function's:
+As with the result, the call is resolved as it would be for a `return`, including
+the inference of a generic thrown error type, and the `become` is an error if
+the resolved call's error would need a conversion:
 
 ```swift
 func decode(_ n: Int) throws(DecodeError) -> Value { ... }
 func decode(_ n: Double) throws -> Value { ... }
 
 func read(_ n: Double) throws -> Value {
-  return try decode(1)   // calls decode(_: Int), which the literal '1'
-                         // prefers; a 'DecodeError' it throws is converted
-                         // to 'any Error'
-}
-
-func readTail(_ n: Double) throws -> Value {
-  become try decode(1)   // calls decode(_: Double); decode(_: Int) is not a
-                         // candidate because its error would need a conversion
+  become try decode(1)
+  // error: 'become' call throws 'DecodeError', which would have to be
+  // converted to 'any Error' after the call
 }
 ```
+
+As with `return try decode(1)`, the literal `1` selects `decode(_: Int)`.
+Writing `become try decode(1.0)` selects `decode(_: Double)`, whose error needs
+no conversion.
 
 A `become try` cannot appear in the body of a `do` statement that has `catch`
 clauses, including inside nested statements. An error thrown by the call would
@@ -951,14 +939,15 @@ on the same line, by an identifier, `self`, `Self`, `super`, `try`, `await` or
 a `$`-prefixed identifier, as in `become f(x)`. Two adjacent expressions on the
 same line are an error, so no code that compiles today is affected.
 
-Replacing `return` with `become` is not only a change in stack use. `become`
-does not consider overloads whose result or thrown error would need a
-conversion, or whose calling convention differs from the enclosing function's.
-So the same call can resolve to a different overload after `become` than after
-`return`, or fail to type-check where it type-checked before (see
+Replacing `return` with `become` never changes which function a call resolves
+to, because the operand of a `become` is type-checked exactly as the operand of
+a `return` would be. It can make code that compiled with `return` an error,
+when the resolved call's result or thrown error needs a conversion, or when
+the callee uses a different calling convention (see
 [Type checking and overload resolution](#type-checking-and-overload-resolution)).
-The same is true when replacing `become` with `return`. This affects only code
-that is changed to use `become`; code that compiles today keeps its meaning.
+Replacing `become` with `return` always compiles to the same call. This
+affects only code that is changed to use `become`; code that compiles today
+keeps its meaning.
 
 The new `calling:` argument of
 `@convention`, and `@convention` on function declarations, do not change the
@@ -986,12 +975,10 @@ than relying on runtime demangling.
 used when back-deploying to any OS version.
 
 Replacing `return f(x)` with `become f(x)` changes when the caller's locals are
-destroyed and how much stack is used. It can also change which overload of `f`
-is called, and the same is true when replacing `become` with `return`, because
-only `return` considers candidates whose result or thrown error needs a
-conversion, or whose calling convention differs from the caller's (see
-[Type checking and overload resolution](#type-checking-and-overload-resolution)).
-Neither change affects source or ABI compatibility for clients of a library. A
+destroyed and how much stack is used. It never changes which overload of `f` is
+called, but it is an error when the call needs work after it returns (see
+[Source compatibility](#source-compatibility)). Replacing `become` with
+`return` goes back to the existing behavior. Neither change affects source or ABI compatibility for clients of a library. A
 function that uses `become` is never inlined, including when it is
 `@inlinable`. This may matter for small public functions.
 
@@ -1173,6 +1160,18 @@ function—and the construct cannot express closure-compiled threading, open or
 modular handler tables, or mutually recursive state machines and parsers split
 across separate functions. `become` solves both the indirect-branch problem and
 per-handler register allocation with ordinary functions and closures.
+
+### Resolve the operand of `become` differently from `return`
+
+The type checker could leave out of consideration any overload whose result or
+thrown error would need a conversion, or whose calling convention differs from
+the enclosing function's. `become lookup(1)` in a function returning `Int?`
+would then call `lookup(_: Double)` instead of being an error, and more code
+would be accepted. But replacing `return` with `become` could then silently
+change which function is called, and so could replacing `become` with
+`return`. Type-checking the operand exactly as for `return` keeps the two
+interchangeable whenever the `become` compiles, and makes every difference an
+error rather than a different call.
 
 ### Rely on the optimizer
 
