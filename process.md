@@ -549,6 +549,20 @@ Standard fields include:
 
 These standard fields should be provided in this order.
 
+### Vision numbering and reserved IDs
+
+Vision documents are numbered in the order they were first added to a Swift repository, matching the convention used for proposals.
+Visions that predate numbering were assigned IDs retroactively, based on the date each was first added.
+
+Existing vision documents keep their original filenames so that existing links continue to work.
+Each has a short numbered file in `visions/` (for example, `visions/0020-using-swift-from-c++.md`) which reserves its ID and links to the original.
+New vision documents should use the numbered filename directly and do not need a redirect file.
+
+IDs `SV-0001` through `SV-0019` are reserved for earlier design documents which were never approved as visions, but which played a similar role in Swift's history, such as the ownership and string manifestos in the Swift repository's [`docs/`](https://github.com/swiftlang/swift/tree/main/docs) directory.
+They are numbered by when they were first added to that repository, and each has a numbered file in `visions/` which links to its existing location.
+`SV-0001` through `SV-0011` are assigned; the rest are held in reserve for any further historical documents identified later.
+The first vision document to be added to this repository is `SV-0020`.
+
 </details>
 
 [forums]: https://forums.swift.org/
