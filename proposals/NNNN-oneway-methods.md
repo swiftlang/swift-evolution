@@ -85,7 +85,7 @@ Any actor isolated method which does not throw and returns `Void` may be called 
 
 The called method does not need any annotation, so existing methods with a compatible signature can be called with `nowait` without any changes to their declarations. However, distributed methods are an exception to this, and they must be declared `@oneway`, which allows actor system implementations to use more efficient fire-and-forget transport specific mechanisms.
 
-Sending method calls to actors creates a special light-weight job, and enqueues it immediately on the target actor, and there is no risk of accidental priority escalation reordering the enqueued tasks, as there is with any API returning an awaitable task value.
+Making `nowait` method calls creates a special light-weight job, and enqueues it immediately on the target actor, and there is no risk of accidental priority escalation reordering the enqueued tasks, as there is with any API returning an awaitable task value.
 
 The explicit `nowait` keyword is crucial for understanding code semantics and makes oneway calls intentional. Using `nowait` must be acknowledged to be creating an unstructured task, consume memory and scheduling capacity, therefore omitting the keyword is not allowed. 
 
@@ -113,9 +113,16 @@ func test(worker: IPCWorker) async throws {
 
 ### The `nowait` call expression
 
-We introduce a new `nowait` keyword which may be used in place of `await` when making calls to isolated methods. Sending a method call enqueues it on the target's isolation domain, and returns immediately without waiting for the call to return. It also deeply integrates with `distributed` functions, which we'll discuss in its dedicated section ([Send oneway distributed method calls](#send-oneway-distributed-method-calls)).
+We introduce a new `nowait` keyword which may be used in place of `await` when making calls to isolated methods. Making a `nowait` method call enqueues it on the target's isolation domain, and returns immediately without waiting for the call to return. It also deeply integrates with `distributed` functions, which we'll discuss in its dedicated section ([Oneway distributed method calls](#oneway-distributed-method-calls)).
 
 One of the keywords, `await` or `nowait` must be used when invoking a method cross-isolation, as the caller either must potentially suspend and wait for the method to execute, or additional resources must be created to invoke the target method asynchronously. Omitting the `nowait` keyword is not permitted because it would lead to accidental and hidden introduction of concurrency and resource utilization.
+
+The two keywords cannot be combined. You must either `await` or `nowait` a call, but cannot do both at the same time.
+
+```swift
+await nowait worker.finish() // error: 'await' cannot be combined with 'nowait'
+nowait await worker.finish() // error: 'nowait' cannot be combined with 'await'
+```
 
 The `nowait` keyword's effect is similar to manually creating a task on the right isolation and ignoring its result; however it is vastly more efficient when the target method is a synchronous function, as the created task may omit creating the asynchronous context otherwise necessary for such task. 
 
@@ -173,7 +180,7 @@ Tasks created by `nowait` cannot be priority escalated from the calling context,
 
 There is also an additional benefit related to the runtime efficiency of `nowait` calls: if the called method is synchronous, the created job does not need to allocate a full asynchronous context to execute it, and therefore the job created in order to execute the oneway call can be significantly lower overhead than the naive `Task.init` approach.
 
-> Sending method calls does not prevent actor reentrance issues; so if an asynchronous method suspends, you may still get interleaving execution.
+> `nowait` method calls do not prevent actor reentrance issues; so if an asynchronous method suspends, you may still get interleaving execution.
 
 Unlike `await`, `nowait` does not create a potential suspension point, and therefore can be used in any context, including synchronous code:
 
@@ -334,14 +341,43 @@ func test(worker: Worker) async {
 }
 ```
 
-In summary, `nowait` may be applied to calls of methods that:
+Since methods may also be isolated to an actor using an `isolated` parameter, such methods are also supported:
+
+```swift
+actor Metrics {
+  var count = 0
+}
+
+func record(_ value: Int, in metrics: isolated Metrics) { metrics.count += value }
+
+func test(metrics: Metrics) {
+  nowait record(1, in: metrics) // OK, enqueued on 'metrics'
+}
+```
+
+Functions isolated through an optional `isolated` parameter, such as the common `isolation: isolated (any Actor)? = #isolation` pattern, cannot be called with `nowait`. The argument of such a parameter may be `nil`, in which case the call is not isolated to any actor, and there is no actor the call could be enqueued on. The restriction applies to the parameter's type, so it also applies when a non-`nil` actor is passed explicitly:
+
+```swift
+func log(_ message: String, isolation: isolated (any Actor)? = #isolation) {}
+
+actor Worker {
+  func work() {
+    nowait log("working")                 // error: 'nowait' cannot be applied to a call isolated through an optional 'isolated' parameter
+    nowait log("working", isolation: self) // error: 'nowait' cannot be applied to a call isolated through an optional 'isolated' parameter
+  }
+}
+```
+
+In summary, `nowait` may be applied to calls of functions that:
 
 - are actor isolated in any way: to an actor instance, to a global actor, or through an `isolated` parameter,
+  - isolation through an optional `isolated` parameter is not allowed,
 - and return `Void`,
-  - returning `Never` is not allowed,
 - and do not throw (`throws(Never)` is equivalent to not throwing, and is allowed),
 - are not property or subscript accesses,
-- and, if they are distributed methods, are declared `@oneway` (see [Send oneway distributed method calls](#send-oneway-distributed-method-calls)).
+- are not `mutating`,
+- do not have `inout`, non-escapable, or pack expansion arguments (see [Arguments of a `nowait` call](#arguments-of-a-nowait-call)),
+- and, if they are `distributed` methods, are declared `@oneway` (see [Oneway distributed method calls](#oneway-distributed-method-calls)).
 
 The called method does not need any annotation in order to be called with `nowait`, unless it is a distributed method, see [The `@oneway` attribute](#the-oneway-attribute). Any method which fulfills the above requirements can be called with either `nowait` or `await`, and the caller decides which one to use, depending on their use-case. This is similar to today's situation where callers can call any piece of code with `await target.wait()`, or create an unstructured task to make the same call: `Task { await target.wait() }`.
 
@@ -490,7 +526,7 @@ We believe having an explicit, well understood, optimized, and intentional way o
 
 The explicit `nowait` keyword also makes it simple for linters to prevent its use. It would be difficult to ban use of task creation outright, but it is simpler to form policy around the use of `nowait` using linters or other tools, since it's purpose and behavior is very specific and well defined.
 
-### Send oneway distributed method calls
+### Oneway distributed method calls
 
 Oneway fire-and-forget methods are commonplace in distributed systems, as the cost of a request/response roundtrip is drastically higher than in a local call between two concurrency domains. Remote calls involve serializing the request, making a networking call of some sort, deserializing the request on the remote side, executing the target distributed method, and finally encoding and delivering the response to the caller.
 
