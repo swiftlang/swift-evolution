@@ -265,6 +265,7 @@ If a generic argument list contains any scope arguments, the type to which the a
 
 <a id="parameter-access-scopes"/>
 <a id="yield-access-scopes"/>
+
 ### Parameter and yield access scopes
 
 Scope arguments may be applied to a `borrowing` or `inout` parameter or yield modifier:
@@ -1146,153 +1147,82 @@ This seems like a relatively tractable problem, but nonetheless, it would need t
 Supporting `~Escapable` elements in the `Sequence` and `Collection` protocols is probably a blocker for supporting them in the standard types that conform to them, like `Array` and `Dictionary`.
 Otherwise we expect that this generalization should be straightforward because of parametricity.
 
+### Class member overrides
 
+(to be written)
 
+### Protocol conformance
 
-// TODO
+(to be written)
 
-### Rules for class method overrides
-### Rules for witness matching
-
-
-
-
-
-
-
-
-## Source compatibility
-
-Describe the impact of this proposal on source compatibility.  As a
-general rule, all else being equal, Swift code that worked in previous
-releases of the tools should work in new releases.  That means both that
-it should continue to build and that it should continue to behave
-dynamically the same as it did before.  Changes that cannot satisfy
-this must be opt-in, generally by requiring a new language mode.
-
-This is not an absolute guarantee, and the Language Workgroup will
-consider intentional compatibility breaks if their negative impact
-can be shown to be small and the current behavior is causing
-substantial problems in practice.
-
-For proposals that affect parsing, consider whether existing valid
-code might parse differently under the proposal.  Does the proposal
-reserve new keywords that can no longer be used as identifiers?
-
-For proposals that affect type checking, consider whether existing valid
-code might type-check differently under the proposal.  Does it add new
-conversions that might make more overload candidates viable?  Does it
-change how names are looked up in existing code?  Does it make
-type-checking more expensive in ways that might run into implementation
-limits more often?
-
-For proposals that affect the standard library, consider the impact on
-existing clients.  If clients provide a similar API, will type-checking
-find the right one?  If the feature overloads an existing API, is it
-problematic that existing users of that API might start resolving to
-the new API?
-
-## ABI compatibility
-
-Describe the impact on ABI compatibility.  As a general rule, the ABI
-of existing code must not change between tools releases or language
-modes.  This rule does not apply as often as source compatibility, but
-it is much stricter, and the Language Workgroup generally cannot allow
-exceptions.
-
-The ABI encompasses all aspects of how code is generated for the
-language, how that code interacts with other code that has been
-compiled separately, and how that code interacts with the Swift
-runtime library.  Most ABI changes center around interactions with
-specific declarations.  Proposals that do not affect how code is
-generated to interact with an external declaration usually do not
-have ABI impact.
-
-For proposals that affect general code generation rules, consider
-the impact on code that's already been compiled.  Does the proposal
-affect declarations that haven't explicitly adopted it, and if so,
-does it change ABI details such as symbol names or conventions
-around their use?  Will existing code change its dynamic behavior
-when running against a new version of the language runtime or
-standard library?  Conversely, will code compiled in the new way
-continue to run on old versions of the language runtime or standard
-library?
-
-For proposals that affect the standard library, consider the impact
-on any existing declarations.  As above, does the proposal change symbol
-names, conventions, or dynamic behavior?  Will newly-compiled code work
-on old library versions, and will new library versions work with
-previously-compiled code?
-
-This section will often end up very short.  A proposal that just
-adds a new standard library feature, for example, will usually
-say either "This proposal is purely an extension of the ABI of the
-standard library and does not change any existing features" or
-"This proposal is purely an extension of the standard library which
-can be implemented without any ABI support" (whichever applies).
-Nonetheless, it is important to demonstrate that you've considered
-the ABI implications.
-
-If the design of the feature was significantly constrained by
-the need to maintain ABI compatibility, this section is a reasonable
-place to discuss that.
-
-## Implications on adoption
-
-The compatibility sections above are focused on the direct impact
-of the proposal on existing code.  In this section, describe issues
-that intentional adopters of the proposal should be aware of.
-
-For proposals that add features to the language or standard library,
-consider whether the features require ABI support.  Will adopters need
-a new version of the library or language runtime?  Be conservative: if
-you're hoping to support back-deployment, but you can't guarantee it
-at the time of review, just say that the feature requires a new
-version.
-
-Consider also the impact on library adopters of those features.  Can
-adopting this feature in a library break source or ABI compatibility
-for users of the library?  If a library adopts the feature, can it
-be *un*-adopted later without breaking source or ABI compatibility?
-Will package authors be able to selectively adopt this feature depending
-on the tools version available, or will it require bumping the minimum
-tools version required by the package?
-
-If there are no concerns to raise in this section, leave it in with
-text like "This feature can be freely adopted and un-adopted in source
-code with no deployment constraints and without affecting source or ABI
-compatibility."
 
 ## Future directions
 
-Describe any interesting proposals that could build on this proposal
-in the future.  This is especially important when these future
-directions inform the design of the proposal, for example by making
-sure an attribute encodes enough information to be used for other
-purposes.
+This proposal is meant to be an omnibus proposal that covers all the features necessary in order to adopt scope parameters throughout the Swift standard library.
+Scope-generic type parameters are necessary in order to model the `BorrowingIterator` associated type of Swift's `Iterable` protocol.
+Scope-generic function types are necessary in order to model the parameter function of the `withTemporaryAllocation` function, and probably others.
+That is why this is such a large proposal.
+Nonetheless, there are predictable features that it does not include.
 
-The rest of the proposal should generally not talk about future
-directions except by referring to this section.  It is important
-not to confuse reviewers about what is covered by this specific
-proposal.  If there's a larger vision that needs to be explained
-in order to understand this proposal, consider starting a discussion
-thread on the forums to capture your broader thoughts.
+### Associated scopes
 
-Avoid making affirmative statements in this section, such as "we
-will" or even "we should".  Describe the proposals neutrally as
-possibilities to be considered in the future.
+Associated types are the reflection into protocols of the type parameters of generic types.
+Similarly, to directly reflect the scope parameters of scope-generic types into protocols would require an *associated scope*.
 
-Consider whether any of these future directions should really just
-be part of the current proposal.  It's important to make focused,
-self-contained proposals that can be incrementally implemented and
-reviewed, but it's also good when proposals feel "complete" rather
-than leaving significant gaps in their design.  For example, when
-[SE-0193](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0193-cross-module-inlining-and-specialization.md)
-introduced the `@inlinable` attribute, it also included the
-`@usableFromInline` attribute so that declarations used in inlinable
-functions didn't have to be `public`.  This was a relatively small
-addition to the proposal which avoided creating a serious usability
-problem for many adopters of `@inlinable`.
+This is necessary if the protocol wants to apply a specific scope to types in its requirement signatures.
+For example, consider a protocol that represents a source of `Span`s:
+
+```swift
+protocol SpanSource {
+  associatedtype Element
+  associatedscope spans
+  func forEachSpan(operation: (Span<spans, Element>) -> Void)
+}
+```
+
+The protocol wishes to express that the spans must be valid for some type-linked scope, something broader than just the call to the `operation` passed to `forEachSpan`.
+There is no way to talk about this in the protocol without having an associated scope binding.
+
+This protocol might have the following conforming type, which represents the lazy concatenation of two spans:
+
+```swift
+struct SpanConcatenation<scope firstScope, scope secondScope, Element> {
+  var first: Span<firstScope, Element>
+  var second: Span<secondScope, Element>
+}
+
+extension SpanConcatenation: SpanSource {
+  // From the declaration of forEachSpan, we can infer:
+  //   spans == firstScope ^ secondScope
+  // We would need some syntax to specify this directly when it
+  // cannot be inferred.
+
+  func forEachSpan(operation: (Span<firstScope ^ secondScope, Element>) -> Void) {
+    operation(first)
+    operation(second)
+  }
+}
+```
+
+But we don't need this feature immediately.
+It is often not necessary to reflect associated scopes into protocols just to generalize over non-escapable types.
+Another approach is to permit `Self` or an associated type to be `~Escapable`.
+This does not constrain the exact cause and structure of the non-escapability; the type system will just preserve whatever it is wherever that type is used in the protocol requirements.
+For example, we could rewrite our `SpanSource` protocol like follows:
+
+```swift
+protocol ElementSource {
+  associatedtype Element
+  associatedtype Container: Iterable & ~Escapable & ~Copyable
+    where Container.Element == Element
+  func forEachContainer(operation: (borrowing Container) -> Void)
+}
+```
+
+`SpanConcatenation` could then still conform to `ElementSource`, using `Span<firstScope ^ secondScope, Element>` as its `Container` associated type.
+This has different trade-offs and possibilities.
+
+
 
 ## Alternatives considered
 
