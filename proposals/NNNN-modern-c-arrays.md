@@ -5,14 +5,14 @@
 * Review Manager: TBD
 * Status: **Awaiting review**
 * Implementation: [swiftlang/swift#91013](https://github.com/swiftlang/swift/pull/91013), [swiftlang/swift#94411](https://github.com/swiftlang/swift/pull/94411)
-* Upcoming Feature Flag: `ModernImportedCArrays`
+* Upcoming Feature Flag: `ImportInlineArrays`
 * Previous Proposal: Subsetted out of [SE-0453 InlineArray, a fixed-size array](0453-vector.md)
 * Review: ([pitch](https://forums.swift.org/t/pitch-modernize-imported-c-arrays/88633))
 
 ## Summary of changes
 
-C, C++, and Objective-C APIs which use fixed-size C arrays can now be imported
-using the `InlineArray` type when supported by the target platform.
+C, C++, and Objective-C APIs which use fixed-length C arrays can now be
+imported using the `InlineArray` type when supported by the target platform.
 
 ## Motivation
 
@@ -87,39 +87,37 @@ minimum deployment target is high enough to guarantee that `InlineArray` will
 be available on all clients. Otherwise, the current tuple representation will
 continue to be used.
 
-We additionally propose that Swift provide an opt-in feature where C arrays are
-always imported as `InlineArray` but have limited availability. (That is, these
-declarations will essentially have `@available(anyAppleOS 26, *)` applied to
-them.) This will allow projects that only need to run code that uses C arrays
-on newer platforms to reap the benefits of this proposal.
-
 Note that each module may make its own choice about whether to adopt one of
 these features, independent of its dependencies. A library compiled without
 them can be imported from a client compiled with them, and vice versa.
 
-Finally, `@c` and `@objc` will allow both homogenous tuples and `InlineArray`s
-in types which are otherwise representable in their respective languages. Note
-that C doesn't actually allow these arrays to be passed as parameters or
-results except by using pointers, so in practice this means `@c` and `@objc`
-will allow *pointers* to homogeneous tuples and `InlineArray`s.
+Additionally, `@c` and `@objc` will allow both homogenous tuples and
+`InlineArray`s in types which are otherwise representable in their respective
+languages. Note that C doesn't actually allow these arrays to be passed as
+parameters or results except by using pointers, so in practice this means `@c`
+and `@objc` will allow *pointers* to homogeneous tuples and `InlineArray`s.
 
 ## Detailed design
 
 ### Imported C arrays
 
-When compiling a module that has modern C arrays enabled, Swift will import
-non-zero-size C array types in C, Objective-C, and C++ declarations as
-`InlineArray` instead of a tuple. This most directly affects:
+When compiling a module that has inline array importing enabled, Swift will
+import C array types with a constant, non-zero length in C, Objective-C, and 
+C++ declarations as `InlineArray` instead of a tuple. This most directly
+affects:
 
 * Global variables
-* Struct, union, and C++ class fields (both properties and initializer parameters)
+* Struct, union, and C++ class fields (both properties and initializer
+  parameters)
 * Typedefs
 
-> **Note**: Zero-size arrays continue to be represented as an empty tuple.
+> **Note**: Zero-length arrays continue to be represented as an empty tuple.
 > See the discussion of flexible array members in "Future directions" for more.
 
-It also affects *only* C arrays in nested positions in contexts where C array
-types decay to pointer types, such as:
+In some positions, C array types "decay" to pointer types (see discussion
+below). Decayed types are unaffected by this proposal, but C array types
+nested *inside* pointers do not decay and are still imported as `InlineArray`
+when the feature is enabled. That includes:
 
 * Function and method parameters and results
 * Objective-C properties
@@ -133,27 +131,46 @@ exclusive access to the property itself, etc.
 > a single element of an `InlineArray` requires exclusive access to the entire
 > array; this is different from tuples but is normal for `InlineArray`.
 
-Additionally, when modern C arrays are enabled, there is no maximum C array
-size; C arrays of more than 4096 elements are imported as large `InlineArray`s.
+Additionally, when inline array import is enabled, there is no maximum C array
+length; C arrays of more than 4096 elements are imported as large
+`InlineArray`s.
+
+For example:
+
+```text
+// C declaration                       // Imported Swift declaration
+const int version[3];                  public let version: [3 of CInt]
+
+struct UUID {                          public struct UUID {
+    uint8_t bytes[16];                     public var bytes: [16 of UInt8]
+};                                         public init(bytes: [16 of UInt8])
+                                       }
+
+typedef char big_path_t[8192];         public typealias big_path_t = [8192 of CChar]
+
+float[2][2] invert2x2(                 public func invert2x2(
+    float matrix[2][2]                     _ matrix: UnsafeMutablePointer<[2 of Float]>
+);                                     ) -> UnsafeMutablePointer<[2 of Float]>
+```
 
 ### Enablement rules
 
-A module can turn on modern C arrays by enabling the `ModernImportedCArrays`
+A module can turn on inline array import by enabling the `ImportInlineArrays`
 upcoming feature. However, on platforms that use a Swift standard library in
 the OS, the upcoming feature has no effect if the minimum inlining target is
 too low to guarantee a standard library that includes `InlineArray`.
 
-Each module can opt into or out of modern C arrays freely, and can import other
-modules regardless of whether they have enabled modern C arrays.
+Each module can opt into or out of `ImportInlineArrays` freely, and can import
+other modules regardless of whether they have enabled it.
 
-We expect that `ModernImportedCArrays` will be enabled by default in a future
+We expect that `ImportInlineArrays` will be enabled by default in a future
 language mode.
 
 ### Calling C APIs with `InlineArray`s
 
 An important facet of C's array design is *pointer decay*. When written in a
 parameter or result type, a top-level C array type `E[n]` is treated as sugar
-for a pointer `E *` (the size `n` is discarded). Only a pointer to a C array
+for a pointer `E *` (the length `n` is discarded). Only a pointer to a C array
 (and, by extension, a C array nested inside another C array) avoids decay into
 a pointer. Since this is a C language rule, Swift cannot change it, only adapt
 to it.
@@ -184,16 +201,16 @@ nested positions.
 In some cases, a base class member or protocol requirement from another Swift
 module may be imported with the C array type used in the originating module,
 not the current module. For that reason, `@c` and `@objc` declarations
-may use homogeneous tuples even when modern C arrays are enabled, or
-`InlineArray` even when they are disabled, so that they can match an
-original member's signature.
+may use homogeneous tuples even when inline array import is enabled, or
+`InlineArray` even when it is disabled, so that they can match an original
+member's signature.
 
 ## Source compatibility
 
 Changing the types of imported APIs is source-breaking; not only does it
 change type signatures, it also changes the subscripting and literal syntaxes
 that must be used with them. For that reason, these type changes are disabled
-by default and can be enabled using upcoming feature `ModernImportedCArrays`.
+by default and can be enabled using upcoming feature `ImportInlineArrays`.
 
 Allowing `@c` and `@objc` declarations to have pointers to `InlineArray`s or
 tuples is also theoretically source-breaking. Specifically, if a declaration
@@ -251,8 +268,8 @@ subscript syntax), but more complicated cases may need to be migrated by hand.
 
 ### Vending spans for trailing C arrays
 
-C allows a struct to end with a "flexible array member", an array of unspecified
-size whose elements are appended to the struct:
+C99 allows a struct to end with a "flexible array member", an array of
+unspecified length whose elements are appended to the struct:
 
 ```c
 struct SampleBuffer {
@@ -261,14 +278,18 @@ struct SampleBuffer {
 };
 ```
 
-Typically one of the fields in the struct will specify the size, but there is
-no formal relationship between the size field and the array, so Swift can't
+(Some C compilers, including clang, also support zero-length arrays as a
+non-standard extension; these work in basically the same way as flexible array
+members, with a few differences that are irrelevant to ClangImporter.)
+
+Typically one of the fields in the struct will specify the length, but there is
+no formal relationship between the length field and the array, so Swift can't
 tell how big the array is. Instead, it imports the flexible array member as an
 empty tuple; Swift code can use `MemoryLayout.offset(of:)` to find the offset
 of this tuple and then use pointer arithmetic to unsafely access the elements.
 
 In theory, it might be possible to import such members as a group of
-`Span`-returning methods--perhaps something like:
+`Span`-returning methods—perhaps something like:
 
 ```swift
 public func samplesSpan(count: Int) -> Span<Float>
@@ -279,7 +300,7 @@ public mutating func samplesOutputSpan(initializedCount: Int, capacity: Int) -> 
 When the struct uses C `-fbounds-safety` attributes to provide information
 about the flexible array member's count, it might also be possible to provide
 APIs that automatically use that information instead of requiring the caller to
-provide the correct count.
+provide the correct length.
 
 ## Alternatives considered
 
@@ -327,7 +348,7 @@ just fine.
 Swift currently supports an implicit conversion from `Array<Element>` to
 `UnsafePointer<Element>` (and, where applicable, `UnsafeMutablePointer`) to
 make it easier to pass an array to a C function. This conversion is very
-convenient, but it is inherently unsafe--it cannot prevent or even reduce the
+convenient, but it is inherently unsafe—it cannot prevent or even reduce the
 chance of an out-of-bounds access, and it cannot stop the pointer from
 outliving the value it's pointing to (which might even be a per-call
 temporary).
@@ -353,7 +374,7 @@ options:
 
 When compiling with a minimum deployment target where `InlineArray` might not
 be available (i.e. for Apple OSes before version 26), the
-`ModernImportedCArrays` feature flag is ignored and Swift exposes the legacy
+`ImportInlineArrays` feature flag is ignored and Swift exposes the legacy
 tuple type projection instead.
 
 An alternative would be to honor the feature flag in this situation and instead
@@ -364,27 +385,27 @@ language mode: switching to e.g. Swift 7 mode would give a higher availability
 requirement to APIs you previously had no trouble using.
 
 This alternative has been implemented; you can use experimental feature
-`ModernImportedCArraysOnly` to try it.
+`ImportInlineArraysOnly` to try it.
 
 ### (Mostly) only allow the current projection's type in `@objc` and `@c`
 
 When implementing a declaration with `@c` or `@objc`, Swift allows developers
 to use either tuples or `InlineArray`s regardless of the current
-`ModernImportedCArrays` setting.
+`ImportInlineArrays` setting.
 
 This flexibility is absolutely necessary in a narrow set of circumstances. For
 instance, if an Objective-C header declares `@interface Parent` with a method
-that has a C array parameter, a Swift module in legacy C array mode declares
+that has a C array parameter, a Swift module in tuple mode declares
 `class Child: Parent` which overrides that method, and a different Swift module
-in modern C array mode declares `class Grandchild: Child` and wants to override
+in inline array mode declares `class Grandchild: Child` and wants to override
 the method again, it needs to use the same signature that `Child` used even
 though the two modules are in different C array modes. An analogous situation
 can come up when witnessing protocol requirements.
 
 Outside of these situations, though, we could restrict `@objc` and `@c` to only
-allow tuples when compiling in legacy mode and only allow `InlineArray`s in
-modern mode. We didn't do this because the rule was somewhat challenging to
-implement, and because it seemed picky and difficult to explain.
+allow tuples when compiling in tuple mode and only allow `InlineArray`s in
+inline array mode. We didn't do this because the rule was somewhat challenging
+to implement, and because it seemed picky and difficult to explain.
 
 ## Acknowledgments
 
