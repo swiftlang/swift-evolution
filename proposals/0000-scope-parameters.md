@@ -1266,14 +1266,165 @@ Ideally this would be inferred for other types that store spans internally, but 
 
 ## Alternatives considered
 
-TODO
+For a protracted discussion of why we decided that a different approach from the experimental lifetime dependencies feature was needed, it's best to read the [extensive writeup][scrop-restrictions] we've previously written.
+
+We considered scope/lifetime restrictions from several different languages before settling on this basic approach.
+
+### Language comparison: Rust
+
+The proposed feature here owes a great deal to Rust; it would be absurd to pretend that it isn't heavily based on it.
+Nonetheless, it does differ from the Rust design in some ways.
+Some of these differences are things that the Rust community has discussed before and simply not acted on; others are apparently novel.
+
+#### Scope constraint syntax
+
+Some of the differences are purely cosmetic.
+For example, Rust writes lifetime constraints with a colon, where `a: b` means that `a` must outlive `b`.
+This feels like an abuse of syntax to us; you can abstractly reason through *why* "`a` is constrained by `b`" means an outlives relationship, but it can be hard to interpret, and Rust programmers sometimes struggle to remember how it goes.
+Our proposed `>=` syntax seems strictly better.
+
+#### Access scopes
+
+Other differences are driven by broader language divergences.
+For example, Rust makes parameter ownership explicit in the parameter type (the choice between `T`, `&T`, and `&mut T`), whereas Swift makes top-level ownership a modifier on the parameter (`consuming`, `borrowing`, and `inout`, respectively).
+This means that Swift needs a separate concept (and syntax) to specify access scopes on these modifiers.
+Rust can simply allow a lifetime annotation to be written after the `&` or `& mut` as you normally would in these types.[^1]
+
+[^1]: This is technically still a special syntax in Rust, since `&` types have special syntax.
+      The point it that it works the same wherever you write it, whereas Swift has to have different rules for, say, a `borrowing` parameter than for a `Ref` type, even if these are closely related.
+
+Simmilarly, Rust makes `self` parameters explicit, and so lifetime annotations can just be written on them directly, whereas Swift's implicit `self` parameters need special consideration.
+
+#### Inference and sugar
+
+Both Rust and this proposal include the ability to infer simple scope signatures for functions, including inferring simple dependencies of results on parameters.
+Rust calls this "lifetime elision".
+There are some differences, though, driven by both language differences and design philosophy.
+
+One language-driven difference arises from the fact that Swift parameters default to being borrowed.
+Almost any Swift parameter can therefore reasonably be the subject of a dependency.
+So while Rust's inference can simply ignore parameters of type, say, `i32`, because they are owned and do not involve any lifetime annotations, Swift's cannot.
+This creates an extra incentive to make it easier to express simple dependencies explicitly.
+
+In Rust, once you need to write any lifetime annotations in a signature, you need to add a lifetime parameter list to the function to bind that lifetime.
+The existence of that list then suppresses the ability to infer lifetime annotations within the function signature.
+This creates a substantial syntax cliff between elided and unelided signatures.
+This cliff would be extremely painful in Swift because of access scopes, but we wouldn't want it anyway.
+
+These considerations drive the choice to offer sugar for simple dependencies: in particular, the `scope` operator's ability to extract access and type-based dependencies from parameters.
+This means you don't need to introduce scope parameters just to say that the result depends on a particular parameter in some sufficiently simple way, like a `Ref` that has the same scope as the borrow of a parameter, or which simply propagates the scope restricton of the parameter value:
+
+```swift
+func subspans<T>(of span: Span<T>) -> [Span<scope span, T>]
+```
+
+The main place this proves inadequate is when you need to tie the scopes of two nested types together, like so:
+
+```swift
+// We might want to force all of these references to have the same scope.
+// This will require a scope parameter.
+func merge<T>(left: [Ref<T>], right: [Ref<T>]) -> [Ref<T>]
+```
+
+And this sort of thing can be fairly common.
+We don't want to create a huge cliff when you need your first scope parameter.
+Fortunately, the language rules around function calls, combined with the erasure semantics of the entire feature, mean that we can be very fast-and-loose with the exact list of scope parameters for a function.
+That list essentially becomes an implementation detail of the compiler, one that doesn't even surface in the ABI.
+(This would not work for types, because you can specify scope arguments explicitly for them.)
+So we felt no compunction about inferring additional scope parameters even for functions that declare some explicitly.
+
+```swift
+// The code is now explicit about the scopes of the ref, but the access
+// scopes for the parameters can stay implicit.
+func merge<scope s, T>(left: [Ref<s, T>], right: [Ref<s, T>]) -> [Ref<s, T>]
+```
+
+Creating a large number of implicit scope parameters for access scopes would be burdensome for the implementation except that they can generally be folded into a single "body scope", a nameless scope that's simply known to outlive the function call.
+This is possible for any access scope that isn't named elsewhere in the function signature.
+In particular, existing function types that do not involve non-escapable types never have any non-"body" scope parameters.
+
+#### Scope variance
+
+Rust does not make variance (`narrowable`) explicit in the source.
+Instead, lifetime and type variance are both inferred for a type based on the stored properties of the type.
+Certain built-in types, like `&mut T`, are known to be invariant with respect to `T`.
+If a `struct` has a field type that uses a type parameter in an invariant position like that, the type parameter is assumed to be invariant.
+Otherwise, it is inferred to be covariant.
+(Like Swift, Rust does not support arbitrary contravariance.)
+
+Unfortunately, this is known to be bug-prone in Rust when interacting with unsafe code.
+Types that are not pure "producers" of values of some dependent type --- like if they store values of that type with mutable reference semantics --- must be invariant in that type.
+A *safe* implementation of such a type must use other such types in its implementation.
+Assuming this bottoms out in an invariant type like `&mut T`, this will force Rust to infer the type parameter to be invariant.
+But an *unsafe* implementation does not need to do this; it can use unsafe types that do not carry lifetime annotations.
+Rust will therefore aggressively assume covariance.
+The programmer must fix this problem by hand, typically by adding a field of type `GhostCell`, which (like `&mut`) is explicitly invariant in its parameters.
+
+We have chosen to make type parameters invariant (`nonnarrowable`) by default to avoid this safety problem.
+We do default scope parameters to being `narrowable` because scope parameters are overwhelmingly safe to narrow in practice.
+We believe that safety problems from this are unlikely.
+It would require the type to have an unsafe implementation *and* have a mutable reference semantics relationship to some application of that scope parameter.
+For example, you might have a primitive reference-semantics collection of `MutableRef<s, T>`.
+The compiler will diagnose a safe implementation of such type because it will necessarily need to store a value of another type with the same semantics with respect to the scope parameter; by induction, the scope parameter should appear in an invariant position in that type.
+
+For example:
+
+```swift
+struct MySafeRefCollection<scope span, scope refs, T>: ~Copyable {
+  // The type parameter of MutableSpan is an invariant position, and so
+  // all positions within it are also invariant. Therefore the narrowable
+  // scope parameter 'refs' is used in an invariant position in the type
+  // of this stored property, and the compiler will diagnose the error.
+  let storage: MutableSpan<span, Ref<refs, T>>
+}
+
+struct MyUnsafeRefCollection<scope span, scope refs, T>: ~Copyable {
+  // The implementation of this type stores Ref<refs, T> values into
+  // this storage. The compiler will not see a reason to complain, but
+  // it could be silently unsafe because of the implicit narrowability
+  // of the 'refs' scope parameter. The programmer must explicitly
+  // declare 'refs' to be 'nonnarrowable'.
+  let storage: UnsafeMutableRawPointer
+}
+```
+
+
+### Language comparison: Carbon
+
+The analogous feature in Carbon is the [temporal safety model][carbon] for the strict subset of the language.
+Carbon manages this using concepts of *place sets* and *invalidation effects*.
+A place in this model is a logical set of locations in memory, such as the element storage of a particular dynamic array.
+Every pointer is associated with a set of possible places that it might point at.
+Operations can declare that they have invalidation effects on different places.
+The language then enforces that pointers that may point into a place cannot be used after that place has been invalidated.
+
+In some important ways, the Carbon model is significantly more permissive than the feature we propose here.
+In particular, Carbon permits arbitrary aliasing of memory.
+You can create as many mutable pointers into the same place as you'd like, and they can all be used freely as long as it can be proven that the place hasn't yet been invalidated.
+This is critically important for Carbon's core goal of supporting C++-derived programming patterns, in which aliasing is pervasive and idiomatic.
+
+There are some abstract reasons to not want all of that permissiveness.
+Mutable aliasing can be difficult for programmers.
+Even in the absence of safety issues, reentrant modification poses real challenges for reasoning about the correctness of code.
+And those challenges can turn into safety problems in the implementation of intended-to-be-safe abstractions, where the code falls back on unsafe features and the compiler hits the limit of what it can check.
+But Carbon does limit this to a degree, and there are surely some patterns of aliasing that can still be locally reasoned about.
+In principle, Swift might be able to find a compromise position that we consider acceptable.
+
+The more basic problem with adopting Carbon's model is that Swift already requires an absence of mutable aliasing in a lot of different situations.
+[SE-0176][] established rules for exclusivity in which, for example, functions with `inout` parameters can assume that no other contexts can access that memory in any way while the function is still running.
+And functions can depend on that for maintaining their basic safety.
+A function can move the current value out of an `inout` parameter, do arbitrary work, and then re-initialize the parameter before returning.
+An alias could potentially observe an uninitialized variable during that critical section.
+So Swift has a basic responsibility to ensure a lack of aliasing in most situations, not just a lack of invalidation.
+This rules out most of the code patterns that would make the model compelling.
 
 
 ## Acknowledgments
 
-The authors have talked to many people during the development of this design, but we'd like to especially call out our closest collaborators: Andrew Trick, Doug Gregor, Tim Kientzle, and Holly Borla.
+The authors have talked to many people during the development of this design, but we'd like to especially call out our closest collaborators: Andrew Trick, Doug Gregor, Joe Groff, Tim Kientzle, and Holly Borla.
 
 
+[SE-0176]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0176-enforce-exclusive-access-to-memory.md
 [SE-0377]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0377-parameter-ownership-modifiers.md
 [SE-0446]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0446-non-escapable.md
 [SE-0447]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0447-span-access-shared-contiguous-storage.md
@@ -1283,4 +1434,4 @@ The authors have talked to many people during the development of this design, bu
 [lifetime-dependencies]: https://forums.swift.org/t/experimental-support-for-lifetime-dependencies-in-swift-6-2-and-beyond/78638
 [scope-restrictions]: https://forums.swift.org/t/a-possible-type-based-model-for-scope-restrictions-on-escapable-types/88856
 [single-yield]: https://forums.swift.org/t/pitch-single-yield-functions/90319
-
+[carbon]: https://docs.carbon-lang.dev/docs/design/safety/#temporal-safety
