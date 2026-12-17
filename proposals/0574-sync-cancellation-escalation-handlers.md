@@ -3,7 +3,7 @@
 * Proposal: [SE-0574](0574-sync-cancellation-escalation-handlers.md)
 * Authors: [Yaroslav Petryk](https://github.com/malien), [Konrad Malawski](https://github.com/ktoso)
 * Review Manager: [John McCall](https://github.com/rjmccall)
-* Status: **Active review (December 16th, 2026...January 5th, 2027)**
+* Status: **Active review (December 16, 2026...January 5, 2027)**
 * Implementation: [swiftlang/swift#94512](https://github.com/swiftlang/swift/pull/94512)
 * Review: ([pitch](https://forums.swift.org/t/synchronous-overload-of-withtaskcancellationhandler/90894)) ([review](https://forums.swift.org/t/se-0574-synchronous-withtaskcancellationhandler-and-withtaskpriorityescalationhandler/91774))
 
