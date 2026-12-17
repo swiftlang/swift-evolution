@@ -808,9 +808,6 @@ Mutable spans and classes usually do not.
 
 #### Scope variance declarations
 
-Types must explicitly opt in to variance.
-Rust has a system for inferring variance from how the lifetime parameter is used within the type, and it has proven problematic; abstractions implemented directly in terms of unsafe types, especially, are prone to being incorrectly inferred as narrowable.
-
 Variance can be expressed as a modifier on scope parameters and non-escapable type parameters:
 
 ```text
@@ -820,15 +817,19 @@ generic-parameter ::= scope-variance-modifier? type-name ':' type-identifier
 generic-parameter ::= scope-variance-modifier? type-name ':' protocol-composition-type
 
 scope-variance-modifier ::= 'narrowable'
+scope-variance-modifier ::= 'nonnarrowable'
 ```
+
+Scope parameters are assumed to be `narrowable` by default.
+Generic parameters are assumed to be `nonnarrowable` by default.
 
 Variance modifiers are only allowed on the parameters of types.
 A type parameter may only be declared with a variance modifier if it is `~Escapable`.
 
-For now, types can only declare parameters as `narrowable`.
-The reverse relationship (perhaps `widenable`) is of theoretical interest, but it seems unlikely to be used in practice.
+For now, Swift does not support the reverse relationship to `narrowable` (perhaps `widenable`?).
+It is of theoretical interest, but it seems unlikely to be used in practice.
 Very few types are strict consumers of a type or scope argument.
-Functions have this relationship with their parameters, and Swift does support this contravariant relationship on functions, but we see little reason to allow further abstraction over it.
+Functions have this relationship with their parameters, and Swift does support this contravariant relationship on function types, but we see little reason to allow further abstraction over it.
 
 The definition of a type is restricted with respect to its narrowable parameters:
 
