@@ -263,8 +263,8 @@ An intersection of scopes identifies a notional scope that is outlasted by all o
 Any scope arguments in a generic argument list must be a prefix of the overall list.
 If a generic argument list contains any scope arguments, the type to which the arguments are applied must be declared with a generic parameter list with an equal number of scope parameters.
 
-<a id="parameter-access-scopes"/>
-<a id="yield-access-scopes"/>
+<a name="parameter-access-scopes"/>
+<a name="yield-access-scopes"/>
 
 ### Parameter and yield access scopes
 
@@ -849,6 +849,7 @@ Overall, however, we feel that it is clearer to sidestep this discussion by avoi
 "Narrowability" captures the intuitive direction for both scopes and types.
 
 <a name="scope-subtyping-relation"/>
+
 #### The scope subtyping relation
 
 The scope subtyping relation is a partial order defined by the transitive closure of the following rules.
