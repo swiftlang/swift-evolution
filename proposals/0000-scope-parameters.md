@@ -1357,10 +1357,11 @@ Types that are not pure "producers" of values of some dependent type --- like if
 A *safe* implementation of such a type must use other such types in its implementation.
 Assuming this bottoms out in an invariant type like `&mut T`, this will force Rust to infer the type parameter to be invariant.
 But an *unsafe* implementation does not need to do this; it can use unsafe types that do not carry lifetime annotations.
-Rust will therefore aggressively assume covariance.
-The programmer must fix this problem by hand, typically by adding a field of type `GhostCell`, which (like `&mut`) is explicitly invariant in its parameters.
-
+In the absence of any other restrictions, Rust would therefore aggressively assume covariance (narrowability) of scope and type parameters in types with unsafe implementations.
+To try to combat this problem, Rust requires all type and lifetime parameters to be used within the type, typically using the zero-sized [`PhantomData`](rust-phantom-data) type.
+Programmers are meant to use a type argument for `PhantomData` that matches the semantics of their type, but this requires subtle reasoning about the correctness of the match in every dimension of analysis that Rust performs, and it is easy to get wrong.
 We have chosen to make type parameters invariant (`nonnarrowable`) by default to avoid this safety problem.
+
 We do default scope parameters to being `narrowable` because scope parameters are overwhelmingly safe to narrow in practice.
 We believe that safety problems from this are unlikely.
 It would require the type to have an unsafe implementation *and* have a mutable reference semantics relationship to some application of that scope parameter.
@@ -1435,3 +1436,4 @@ The authors have talked to many people during the development of this design, bu
 [scope-restrictions]: https://forums.swift.org/t/a-possible-type-based-model-for-scope-restrictions-on-escapable-types/88856
 [single-yield]: https://forums.swift.org/t/pitch-single-yield-functions/90319
 [carbon]: https://docs.carbon-lang.dev/docs/design/safety/#temporal-safety
+[rust-phantom-data]: https://doc.rust-lang.org/nomicon/phantom-data.html
