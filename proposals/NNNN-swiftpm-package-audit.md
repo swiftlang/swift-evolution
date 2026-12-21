@@ -207,8 +207,9 @@ consent:
   agrees, the choice is saved in the user-level configuration, as with
   `swift package config set-advisory-database https://api.osv.dev --global`,
   so the question is asked only once.
-* When the command is not interactive, for example in CI, it fails with a
-  message that explains how to configure a database instead of asking.
+* When the command is not interactive, for example in CI, it fails with exit
+  status 1 and a message that explains how to configure a database, instead of
+  asking.
 * Passing `--advisory-database` or configuring a database counts as consent.
   CI can therefore consent once, either in the package-level configuration
   (`.swiftpm/configuration/audit.json`) or with `--advisory-database` in its
@@ -459,11 +460,16 @@ could not be fixed, and 1 if they could not be applied; a resolution failure
 leaves `Package.resolved` and `Package.swift` unchanged. This lets a CI job that
 fixes one package succeed even though other findings remain.
 
-With `--verify`, the command then re-resolves the graph and audits it again,
-and its exit status follows the same rules as `swift package audit`, based on
-the remaining findings.
+With `--format json`, standard output contains the report of the audit that the
+changes were planned from.
 
-With `--dry-run`, nothing is written and the planned changes are printed.
+With `--verify`, the command then re-resolves the graph and audits it again.
+It writes the report of that audit, and its exit status follows the same rules
+as `swift package audit`, based on the remaining findings.
+
+With `--dry-run`, nothing is written and the planned changes are printed. The
+exit status follows the same rules as `swift package audit`, based on the
+current findings.
 
 Moving a package to a newer version, even within its current requirements, can
 change the transitive dependency graph: the new version may declare
