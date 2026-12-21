@@ -2,11 +2,12 @@
 
 * Proposal: [ST-NNNN](NNNN-issue-capturing.md)
 * Authors: [Rachel Brindle](https://github.com/younata)
-* Review Manager: TBD
+* Review Manager: [Stuart Montgomery](https://github.com/stmontgomery)
 * Status: **Awaiting Review**
+* Bug: [swiftlang/swift-testing#155](https://github.com/swiftlang/swift-testing/issues/155)
 * Implementation:
   [swiftlang/swift-testing#1939](https://github.com/swiftlang/swift-testing/pull/1939)
-* Review: ()
+* Review: ([pitch](https://forums.swift.org/t/pitch-add-issue-capturing-test-utility-specific-module-to-swift-testing/90397))
 
 ## Introduction
 
@@ -79,9 +80,9 @@ We will introduce 2 functions for capturing issues:
 /// later analysis. This is particularly useful for verifying that test helpers
 /// correctly record issues.
 /// Test authors should consider using
-/// ``withKnownIssue(_:isIntermittent:sourceLocation:_:when:matching:)``, which
-/// guarantees that known issues are still recorded in the Testing library
-func captureIssues(
+/// <doc:known-issues>, which guarantees that known issues are still recorded in
+/// the Testing library.
+public func captureIssues(
   _ body: () throws -> Void
 ) -> [Issue]
 
@@ -97,9 +98,9 @@ func captureIssues(
 /// later analysis. This is particularly useful for verifying that test helpers
 /// correctly record issues.
 /// Test authors should consider using
-/// ``withKnownIssue(_:isIntermittent:sourceLocation:_:when:matching:)``, which
-/// guarantees that known issues are still recorded in the Testing library
-nonisolated(nonsending) func captureIssues(
+/// <doc:known-issues>, which guarantees that known issues are still recorded in
+/// the Testing library.
+public nonisolated(nonsending) func captureIssues(
   _ body: nonisolated(nonsending) () async throws -> Void
 ) async -> [Issue]
 ```
@@ -119,7 +120,7 @@ extension Issue {
   ///
   /// - Returns: The issue that was recorded (`self` or a modified copy of it.)
   @discardableResult
-  func record() -> Self
+  public func record() -> Self
 }
 ```
 
