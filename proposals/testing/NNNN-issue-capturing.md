@@ -99,8 +99,8 @@ func captureIssues(
 /// Test authors should consider using
 /// ``withKnownIssue(_:isIntermittent:sourceLocation:_:when:matching:)``, which
 /// guarantees that known issues are still recorded in the Testing library
-func captureIssues(
-  _ body: sending @isolated(any) () async throws -> Void
+nonisolated(nonsending) func captureIssues(
+  _ body: nonisolated(nonsending) () async throws -> Void
 ) async -> [Issue]
 ```
 
