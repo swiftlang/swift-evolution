@@ -204,9 +204,12 @@ consent:
 * If no database was passed with `--advisory-database` or configured with
   `swift package config`, and the default database would be used, the command
   asks for confirmation when it runs in an interactive terminal. If the user
-  agrees, the choice is saved in the user-level configuration, as with
-  `swift package config set-advisory-database https://api.osv.dev --global`,
-  so the question is asked only once.
+  agrees, the choice is saved in the package-level configuration, as with
+  `swift package config set-advisory-database https://api.osv.dev`, so the
+  question is asked once per package. Consent is not saved for the user,
+  because consenting for one package must not send the dependencies of
+  another, for example a private one, without asking. A user who wants to use
+  the default database for every package can configure it with `--global`.
 * When the command is not interactive, for example in CI, it fails with exit
   status 1 and a message that explains how to configure a database, instead of
   asking.
@@ -637,7 +640,7 @@ established meaning in other package managers (`npm audit`, `cargo audit`).
 
 ## Open questions
 
-* Is asking for consent once (see
+* Is asking for consent once per package (see
   [Consent before contacting a third-party database](#consent-before-contacting-a-third-party-database))
   enough, or should SwiftPM have no default database at all?
 * Should advisories for registry packages be published in OSV databases under
