@@ -1,11 +1,11 @@
 # `nowait` and `@oneway` method calls
 
-* Proposal: [SE-NNNN](NNNN-oneway-methods.md)
+* Proposal: [SE-0575](0575-oneway-methods.md)
 * Authors: [Konrad 'ktoso' Malawski](https://github.com/ktoso), [Payas Rajan](https://github.com/PayasR)
-* Review Manager: TODO
-* Status: **Awaiting review**
+* Review Manager: [Holly Borla](https://github.com/hborla)
+* Status: **Active review (December 22, 2026 - January 5, 2027)**
 * Implementation: https://github.com/swiftlang/swift/pull/93760
-* Review: [Pitch thread](https://forums.swift.org/t/pitch-distributed-remotecall-semantics/89357)
+* Review: ([pitch 1](https://forums.swift.org/t/pitch-distributed-remotecall-semantics/89357)), ([pitch 2](https://forums.swift.org/t/pitch-2-send-and-oneway-method-calls/90305))
 
 ## Introduction
 
