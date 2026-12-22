@@ -125,6 +125,9 @@ public struct BuckleUpForStrictConcurrency: AttributeMacro {
 }
 ```
 
+### Recursive Expansion
+Attribute macros can expand to some other macros and attributes. An attribute macro could expand to a different attribute to allow for cases like [composing macros](https://forums.swift.org/t/applying-a-macro-with-another-macro/66767/3). Allowing for this while still limiting which attributes can be attached might be tricky. But it seems desirable to be consistent with the existing macro model: the closest precedent for macros that expand to other macros being `memberAttribute` macros.
+
 ### Cycles
 A detail of this feature important to handle is the potential for cycles in type-checking and resolution. It's likely that seemingly simple compositions of macros end up cyclical. To prevent this, attached macros inhabiting the `attribute` role must specify the attributes they can attach. Attached peer macros prohibit arbitrary names at the global scope[^2] to prevent cycles during type resolution. For the same reason, attached `attribute` macros should likely prohibit arbitrary attributes on a declaration. 
 Even so, cycles may be possible, for example, when type-checking a macro's arguments:
