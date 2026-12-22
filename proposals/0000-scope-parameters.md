@@ -30,7 +30,7 @@ In particular, we've struggled to find ways to allow abstraction over non-escapa
 We believe that doing this successfully demands a more precise accounting of [scope restrictions][scope-restrictions], specifically by carrying them in the types of non-escapable values.
 
 Programmers will often not need to think about scope restrictions at all in order to benefit from them.
-Part of the power of scope restrictions is that they enable the creation of safe, highly-performant tools that can then be used in the implementation higher-level abstractions, or even automatically by the compiler, in ways that need not expose any especially sophisticated information.
+Part of the power of scope restrictions is that they enable the creation of safe, highly-performant tools that can then be used in the implementation of higher-level abstractions, or even automatically by the compiler, in ways that need not expose any especially sophisticated information.
 
 ## Proposed solution
 
@@ -101,7 +101,7 @@ struct ByteMatcher<scope s> {
         while curPrefixLength > 0 && key[curPrefixLength] != key[i] {
           curPrefixLength = prefixLengths[curPrefixLength - 1]
         }
-        if key[curPrefixCount] == key[i] {
+        if key[curPrefixLength] == key[i] {
           curPrefixLength += 1
         }
         prefixLengths.append(curPrefixLength)
@@ -187,7 +187,7 @@ See the section on [scope argument inference](#scope-argument-inference).
 A scope parameter of a function, initializer, or subscript must be referenced in the signature of the declaration.
 (As with generic parameters, Swift does not provide a way to directly specify scope arguments on uses of these; they are always inferred from the value arguments and type context.)
 
-An unconditionally `~Escapable` has an implicit scope parameter if one is not declared.
+An unconditionally `~Escapable` type has an implicit scope parameter if one is not declared.
 See the section on [scope parameters and escapability](#scope-parameters-and-escapability).
 
 ### Scope constraints
@@ -234,7 +234,7 @@ scope-operator-operand ::= 'yield'
 scope-operator-operand ::= '_'
 ```
 
-Essentially, there are several base forms of scope reference, and then those base ways can be combined with the `^` intersection opeerator.
+Essentially, there are several base forms of scope reference, and then those base ways can be combined with the `^` intersection operator.
 
 In the first form (`x`), the `identifier` must resolve to a scope parameter.
 The scope argument refers to the scope to which this scope parameter is bound.
@@ -629,7 +629,7 @@ struct A<T,U> {
   // Valid: A<T, U> is a specialization of A<T, U>.
   init() -> A<T, U> {...}
 
-  // Valid: A<T, Int> is a specialization of A<T, Int>.
+  // Valid: A<T, Int> is a specialization of A<T, U>.
   init(overridingRight: Int) -> A<T, Int> {...}
 
   // Valid: A<Int, Int> is a specialization of A<T, U>.
@@ -948,7 +948,7 @@ But programs can use the built-in `Scope` type to specify scopes in the normal c
 
 ```swift
 extension Span {
-  unsafe init(over: UnsafeBufferPointer<Element>, during s: Scope) -> Span<scope s, Element {...}
+  unsafe init(over: UnsafeBufferPointer<Element>, during s: Scope) -> Span<scope s, Element> {...}
 }
 ```
 
@@ -958,7 +958,7 @@ They have type `Scope<s>`, where `s` is the scope that the scope argument resolv
 The `Scope` type is defined in the standard library:
 
 ```swift
-frozen struct Scope<scope s> {}
+@frozen struct Scope<scope s> {}
 ```
 
 `Scope` does not permit its scope argument to be narrowed, since it's meant to be a method for explicitly specifying an exact scope.
@@ -1018,7 +1018,7 @@ The model of scope restrictions introduced by this proposal is designed to addre
 Actual adoption will still need to be considered case-by-case.
 
 Generalizing a protocol by removing the `Escapable` constraint from an associated type is not always a source-compatible change because of the impact on generic code written in terms of the protocol, including protocol extensions.
-However, Swift's rules for [suppressible constraints][SE-0506] mean that it is fine to remove `Escapable` constraints from `Self` and any primary associated types, since existing generic code will continue to implicitly assume the removed constraint.
+However, Swift's rules for [suppressible constraints][SE-0503] mean that it is fine to remove `Escapable` constraints from `Self` and any primary associated types, since existing generic code will continue to implicitly assume the removed constraint.
 
 #### `Iterable`
 
@@ -1071,7 +1071,7 @@ To do that, we could make `Element` [scope-generic](#scope-generic-type-paramete
 protocol SGIterable<SGElement> {
   associatedtype SGElement<scope s>: ~Copyable, ~Escapable
 
-  associatedtype SGBorrowingIterator<s>:
+  associatedtype SGBorrowingIterator<scope s>:
     ~Copyable, ~Escapable, SGBorrowingIteratorProtocol
     where SGBorrowingIterator.SGElement == SGElement
 
@@ -1091,7 +1091,7 @@ That would be more general, but it would not necessarily be a good design for `I
 When working with containers like `Array` that are purely parametric over their element type, it is expected that iteration will preserve that type.
 But this scope-generic iterator always narrows the scope restriction of the element to a single call to `nextSpan`.
 This would make generalizations to `~Escapable` types significantly more restrictive, when in fact most abstractions *are* purely parametric and should work without modification.
-So even if Swift provided something like `SGIterator`, we would still want a refining protocol like `Iterable` to exist that guaranteed a consistent type for its `Element`.
+So even if Swift provided something like `SGIterable`, we would still want a refining protocol like `Iterable` to exist that guaranteed a consistent type for its `Element`.
 
 Furthermore, it would be very problematic for different protocols in the hierarchy to disagree about the *kind* of the `Element` associated type, like whether it is scope-generic or not.
 The compiler would not know how to interpret references to `Element`.
@@ -1261,12 +1261,12 @@ In the signature of a function, initializer, or subscript, if the access scope o
 A scope argument "contains" a scope `p` if it is a reference to `p` or an intersection of scope arguments, one of which contains `p`.
 
 The scope parameters of all the `Span` types would be `@addressable`.
-Ideally this would be inferred for other types that store spans internally, but this is tricky; we generally try not infer things about type parameters from the contents of a type definition this way.
+Ideally this would be inferred for other types that store spans internally, but this is tricky; we generally try not to infer things about type parameters from the contents of a type definition this way.
 
 
 ## Alternatives considered
 
-For a protracted discussion of why we decided that a different approach from the experimental lifetime dependencies feature was needed, it's best to read the [extensive writeup][scrop-restrictions] we've previously written.
+For a protracted discussion of why we decided that a different approach from the experimental lifetime dependencies feature was needed, it's best to read the [extensive writeup][scope-restrictions] we've previously written.
 
 We considered scope/lifetime restrictions from several different languages before settling on this basic approach.
 
@@ -1291,9 +1291,9 @@ This means that Swift needs a separate concept (and syntax) to specify access sc
 Rust can simply allow a lifetime annotation to be written after the `&` or `& mut` as you normally would in these types.[^1]
 
 [^1]: This is technically still a special syntax in Rust, since `&` types have special syntax.
-      The point it that it works the same wherever you write it, whereas Swift has to have different rules for, say, a `borrowing` parameter than for a `Ref` type, even if these are closely related.
+      The point is that it works the same wherever you write it, whereas Swift has to have different rules for, say, a `borrowing` parameter than for a `Ref` type, even if these are closely related.
 
-Simmilarly, Rust makes `self` parameters explicit, and so lifetime annotations can just be written on them directly, whereas Swift's implicit `self` parameters need special consideration.
+Similarly, Rust makes `self` parameters explicit, and so lifetime annotations can just be written on them directly, whereas Swift's implicit `self` parameters need special consideration.
 
 #### Inference and sugar
 
@@ -1312,7 +1312,7 @@ This creates a substantial syntax cliff between elided and unelided signatures.
 This cliff would be extremely painful in Swift because of access scopes, but we wouldn't want it anyway.
 
 These considerations drive the choice to offer sugar for simple dependencies: in particular, the `scope` operator's ability to extract access and type-based dependencies from parameters.
-This means you don't need to introduce scope parameters just to say that the result depends on a particular parameter in some sufficiently simple way, like a `Ref` that has the same scope as the borrow of a parameter, or which simply propagates the scope restricton of the parameter value:
+This means you don't need to introduce scope parameters just to say that the result depends on a particular parameter in some sufficiently simple way, like a `Ref` that has the same scope as the borrow of a parameter, or which simply propagates the scope restriction of the parameter value:
 
 ```swift
 func subspans<T>(of span: Span<T>) -> [Span<scope span, T>]
@@ -1358,7 +1358,7 @@ A *safe* implementation of such a type must use other such types in its implemen
 Assuming this bottoms out in an invariant type like `&mut T`, this will force Rust to infer the type parameter to be invariant.
 But an *unsafe* implementation does not need to do this; it can use unsafe types that do not carry lifetime annotations.
 In the absence of any other restrictions, Rust would therefore aggressively assume covariance (narrowability) of scope and type parameters in types with unsafe implementations.
-To try to combat this problem, Rust requires all type and lifetime parameters to be used within the type, typically using the zero-sized [`PhantomData`](rust-phantom-data) type.
+To try to combat this problem, Rust requires all type and lifetime parameters to be used within the type, typically using the zero-sized [`PhantomData`][rust-phantom-data] type.
 Programmers are meant to use a type argument for `PhantomData` that matches the semantics of their type, but this requires subtle reasoning about the correctness of the match in every dimension of analysis that Rust performs, and it is easy to get wrong.
 We have chosen to make type parameters invariant (`nonnarrowable`) by default to avoid this safety problem.
 
@@ -1429,7 +1429,7 @@ The authors have talked to many people during the development of this design, bu
 [SE-0377]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0377-parameter-ownership-modifiers.md
 [SE-0446]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0446-non-escapable.md
 [SE-0447]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0447-span-access-shared-contiguous-storage.md
-[SE-0506]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0503-suppressed-associated-types.md
+[SE-0503]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0503-suppressed-associated-types.md
 [SE-0519]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0519-ref-mutableref-types.md
 [SE-0551]: https://github.com/swiftlang/swift-evolution/blob/main/proposals/0551-span-of-one.md
 [lifetime-dependencies]: https://forums.swift.org/t/experimental-support-for-lifetime-dependencies-in-swift-6-2-and-beyond/78638
