@@ -5,7 +5,7 @@
 * Review Manager: [Holly Borla](https://github.com/hborla)
 * Status: **Active review (December 22, 2026 - January 5, 2027)**
 * Implementation: https://github.com/swiftlang/swift/pull/93760
-* Review: ([pitch 1](https://forums.swift.org/t/pitch-distributed-remotecall-semantics/89357)), ([pitch 2](https://forums.swift.org/t/pitch-2-send-and-oneway-method-calls/90305))
+* Review: ([pitch 1](https://forums.swift.org/t/pitch-distributed-remotecall-semantics/89357)), ([pitch 2](https://forums.swift.org/t/pitch-2-send-and-oneway-method-calls/90305)), ([review](https://forums.swift.org/t/se-0575-nowait-and-oneway-method-calls/91919))
 
 ## Introduction
 
