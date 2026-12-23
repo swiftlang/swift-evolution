@@ -3,7 +3,7 @@
 * Proposal: [SE-0568](0568-task-cancellation-scopes.md)
 * Authors: [Konrad Malawski](https://github.com/ktoso), [Franz Busch](https://github.com/FranzBusch)
 * Review Manager: [Freddy Kellison-Linn](https://github.com/Jumhyn)
-* Status: **Accepted**
+* Status: **Implemented (Swift 6.5)**
 * Implementation: Available as SPI on `main` ([swiftlang/swift#91516](https://github.com/swiftlang/swift/pull/91516)), and in PR https://github.com/swiftlang/swift/pull/94619
 * Review: ([pitch](https://forums.swift.org/t/pitch-task-cancellation-scopes/89971)) ([review](https://forums.swift.org/t/se-0568-task-cancellation-scopes/90920)) ([acceptance](https://forums.swift.org/t/accepted-se-0568-task-cancellation-scopes/91740))
 
