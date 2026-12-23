@@ -81,7 +81,7 @@ func subscribe(stream: LegacyStream, collector: Collector) {
 }
 ```
 
-Any actor isolated method which does not throw and returns `Void` may be called with `nowait` instead of `await`. Semantically, this is similar to creating an ad-hoc task's operation will call and await the target method.
+Any actor isolated method which does not throw and returns `Void` may be called with `nowait` instead of `await`. Semantically, this is similar to creating an ad-hoc task that will call and await the target method.
 
 The called method does not need any annotation, so existing methods with a compatible signature can be called with `nowait` without any changes to their declarations. However, distributed methods are an exception to this, and they must be declared `@oneway`, which allows actor system implementations to use more efficient fire-and-forget transport specific mechanisms.
 
