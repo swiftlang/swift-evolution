@@ -520,6 +520,49 @@ Review Manager
 
 </details>
 
+## Vision documents
+
+Like proposals, vision documents should generally not be renamed once they've been added to the repository.
+It's okay to change the title in the text, but the filename should remain stable.
+
+Vision documents generally have fewer formatting guidelines to follow compared to proposal documents.
+However, they should start with the following basic structure and use standard fields:
+
+```text
+# Name of vision
+
+* Field1: value
+* Field2: value
+
+The remainder of the document has no specific requirements.
+```
+
+Standard fields include:
+* `Vision`:
+  exactly `[prefix-number](filename.md)`, where `prefix` is the appropriate document prefix (generally `SV` for all visions),
+  `number` is the sequence number of this vision within that prefix, and `filename.md` is the filename of this vision document.
+  Required in all vision documents.
+* `Proposal`:
+  a comma-separated list of links to proposal documents which are related to this vision.
+  This field is typically not used when a vision is first written, since there are no related proposals
+  for it yet, but it may be added retrospectively. Optional.
+
+These standard fields should be provided in this order.
+
+### Vision numbering and reserved IDs
+
+Vision documents are numbered in the order they were first added to a Swift repository, matching the convention used for proposals.
+Visions that predate numbering were assigned IDs retroactively, based on the date each was first added.
+
+Existing vision documents keep their original filenames so that existing links continue to work.
+Each has a short numbered file in `visions/` (for example, `visions/0020-using-swift-from-c++.md`) which reserves its ID and links to the original.
+New vision documents should use the numbered filename directly and do not need a redirect file.
+
+IDs `SV-0001` through `SV-0019` are reserved for earlier design documents which were never approved as visions, but which played a similar role in Swift's history, such as the ownership and string manifestos in the Swift repository's [`docs/`](https://github.com/swiftlang/swift/tree/main/docs) directory.
+They are numbered by when they were first added to that repository, and each has a numbered file in `visions/` which links to its existing location.
+`SV-0001` through `SV-0011` are assigned; the rest are held in reserve for any further historical documents identified later.
+The first vision document to be added to this repository is `SV-0020`.
+
 </details>
 
 [forums]: https://forums.swift.org/
