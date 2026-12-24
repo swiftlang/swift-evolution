@@ -13,7 +13,7 @@ This proposal introduces oneway method calls, spelled with the `nowait` keyword,
 
 ## Motivation 
 
-Methods declared on actors are implicitly asynchronous when called from another isolation context. This is inherent due to how actor isolation works. Actors ensure thread-safety by processing all tasks one-by-one on a specific serial executor, and therefore in order to enqueue a method call and obtain its result, one has to suspend until the the tasks gets to run on the actor, meaning that all such callsites are a potential suspension point. Optimizations may happen at runtime that actually execute the target method immediately on the calling task without suspension, but it is not possible to determine this at compile time as it's a dynamic, timing sensitive property.
+Methods declared on actors are implicitly asynchronous when called from another isolation context. This is inherent due to how actor isolation works. Actors ensure thread-safety by processing all tasks one-by-one on a specific serial executor, and therefore in order to enqueue a method call and obtain its result, one has to suspend until the task gets to run on the actor, meaning that all such callsites are a potential suspension point. Optimizations may happen at runtime that actually execute the target method immediately on the calling task without suspension, but it is not possible to determine this at compile time as it's a dynamic, timing sensitive property.
 
 This means that it is not possible to send common commands to an actor from synchronous contexts, such as calling a `complete()` or similar method on an actor from a synchronous callback. In order to enable such calls anyway, today, developers are often forced into writing the following pattern:
 
@@ -27,7 +27,7 @@ test(onComplete: {
 })
 ```
 
-Not only it this overly verbose, but also wasteful: such calls often actually never have interesting results (they return `Void` and don't throw), and the additional Task creation is comparatively heavy. 
+Not only is this overly verbose, but also wasteful: such calls often actually never have interesting results (they return `Void` and don't throw), and the additional Task creation is comparatively heavy. 
 
 Even worse, while the use of `Task.immediate` attempts to provide some kind of FIFO-ness to the calls, this isn't actually guaranteed in any way, because one might actually escalate a later task, causing the `complete()` in the following example to be (potentially) processed before the `onNext(1)`:
 
@@ -59,7 +59,7 @@ try await remoteRecipient.send(3)
 try await remoteRecipient.complete()
 ```
 
-And even if we did improve this with `Task.immediate` wrapping every remote call, we would still be using up resources for the network replies we are actually not interested in at all. It would be much more efficient to be able to make the transport use the apropriate oneway transport mechanism.
+And even if we did improve this with `Task.immediate` wrapping every remote call, we would still be using up resources for the network replies we are actually not interested in at all. It would be much more efficient to be able to make the transport use the appropriate oneway transport mechanism.
 
 ## Proposed Solution
 
@@ -81,7 +81,7 @@ func subscribe(stream: LegacyStream, collector: Collector) {
 }
 ```
 
-Any actor isolated method which does not throw and returns `Void` may be called with `nowait` instead of `await`. Semantically, this is similar to creating an ad-hoc task's operation will call and await the target method.
+Any actor isolated method which does not throw and returns `Void` may be called with `nowait` instead of `await`. Semantically, this is similar to creating an ad-hoc task that awaits the isolated method.
 
 The called method does not need any annotation, so existing methods with a compatible signature can be called with `nowait` without any changes to their declarations. However, distributed methods are an exception to this, and they must be declared `@oneway`, which allows actor system implementations to use more efficient fire-and-forget transport specific mechanisms.
 
@@ -325,7 +325,7 @@ func test(worker: Worker) async {
 }
 ```
 
-Only isolated methods can used with `nowait`, and the call is immediately enqueued onto the target actor from the calling context. Neither  `nonisolated`, `nonisolated(nonsending)` or `@concurrent` functions, can be called using `nowait`.
+Only isolated methods can be used with `nowait`, and the call is immediately enqueued onto the target actor from the calling context. Neither  `nonisolated`, `nonisolated(nonsending)` or `@concurrent` functions, can be called using `nowait`.
 
 ```swift
 actor Worker {
@@ -516,15 +516,15 @@ func handle(logger: Logger) {
 }
 ```
 
-Today, there is no way to drop task local values from a `nowait` call, which would be the equivalent of `Task.detached` which does does not copy task locals into the new task at creation time. We believe this is the right choice to copy TaskLocal values in ordinary `nowait` calls, however we may explore a way to detach such calls if it ever were to become necessary (see [Allow detaching the implicit unstructured task of `nowait` calls](#allow-detaching-the-implicit-unstructured-task-of-nowait-calls)).
+Today, there is no way to drop task local values from a `nowait` call, which would be the equivalent of `Task.detached` which does not copy task locals into the new task at creation time. We believe this is the right choice to copy TaskLocal values in ordinary `nowait` calls, however we may explore a way to detach such calls if it ever were to become necessary (see [Allow detaching the implicit unstructured task of `nowait` calls](#allow-detaching-the-implicit-unstructured-task-of-nowait-calls)).
 
 ### `nowait` is not Structured Concurrency
 
 It is worth calling out explicitly that any use of `nowait` is explicitly breaking the Structured Concurrency contract: that callers wait until the code they call completes before continuing execution.
 
-We believe having an explicit, well understood, optimized, and intentional way of breaking out of structured concurrency for the purpose of notifying an actor using specific, well-ordered calls, is an improvement over the status quo, where developers faced with a problem where they _must_ break out of structured concurrency, every time have to build ad-hoc solutions to the issue. Some developers reach to `Task.init` without realizing the loss of ordering guarantees they might be betting on. Other solutions might reach to manual management of queues with `AsyncStream` and yielding into it from synchronous contexts, which quickly becomes very verbose.
+We believe having an explicit, well-defined, and optimized way of breaking out of structured concurrency for the purpose of calling an actor-isolated function is an improvement over the status quo. Whereas today, developers are left having to break out of structured concurrency and use subpar ad-hoc solutions: some developers may reach for an unstructured `Task` without realizing the loss of ordering guarantees they might be relying on – other developers might resort to using `AsyncStream` and manually yielding from synchronous contexts, which quickly becomes very verbose and introduces additional locking overhead.
 
-The explicit `nowait` keyword also makes it simple for linters to prevent its use. It would be difficult to ban use of task creation outright, but it is simpler to form policy around the use of `nowait` using linters or other tools, since it's purpose and behavior is very specific and well defined.
+The explicit `nowait` keyword also makes it simple for linters to prevent its use. It would be difficult to ban the use of task creation outright, but it is simpler to form policy around the use of `nowait` using linters or other tools, since it's purpose and behavior is very specific and well defined.
 
 ### Oneway distributed method calls
 
