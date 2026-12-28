@@ -1,55 +1,39 @@
-# Package Manager Conditional Plugin
+# Package Manager Build Tool Plugin Usage Conditionals
 
 * Proposal: [SE-0542](0542-package-manager-conditional-plugin.md)
 * Authors: [Clive Liu](https://github.com/clive819)
 * Review Manager: [David Cummings](https://github.com/daveyc123)
 * Status: **Returned for revision**
-* Implementation: [swiftlang/swift-package-manager#10119](https://github.com/swiftlang/swift-package-manager/pull/10119)
-* Review: ([pitch](https://forums.swift.org/t/pitch-package-manager-conditional-plugin/86217)) ([review](https://forums.swift.org/t/se-0542-package-manager-condition-plugins/88820))
+* Implementation: [swiftlang/swift-package-manager#10119](https://github.com/swiftlang/swift-package-manager/pull/10119), [swiftlang/swift-build#1439](https://github.com/swiftlang/swift-build/pull/1439)
+* Previous Revision: [1](https://github.com/swiftlang/swift-evolution/blob/94df9724bc81d9b87b6c21c0f2076b4b930f24bf/proposals/0542-package-manager-conditional-plugin.md)
+* Review: ([pitch](https://forums.swift.org/t/pitch-package-manager-conditional-plugin/86217)) ([first review](https://forums.swift.org/t/se-0542-package-manager-condition-plugins/88820)) ([revision announcement](https://forums.swift.org/t/returned-for-revision-se-0542-package-manager-condition-plugins/90667))
 
 ## Introduction
 
-This proposal extends the `plugins` parameter of SwiftPM target declarations to support conditional plugin application. A new `PluginUsageCondition` type lets package authors gate a plugin on the **host platform** (where the plugin will run), the **target platform** (where the compiled product will run), and the **traits** enabled for the build. This follows the `.when(...)` pattern established by [SE-0273](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0273-swiftpm-conditional-target-dependencies.md) and [SE-0450](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0450-swiftpm-package-traits.md), but is shaped to fit the distinct host/target story that plugins have.
+This proposal adds a `condition` parameter to plugin usages. A plugin usage is a `.plugin(...)` entry in the `plugins:` list of a target. The condition uses the existing `TargetDependencyCondition` type. This proposal adds a `hostPlatforms` filter to that type. A plugin usage can then depend on the host platform, the target platform, the build configuration, and the enabled traits.
 
-This proposal applies only to build tool plugins ([SE-0303](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0303-swiftpm-extensible-build-tools.md)) used via a target's `plugins:` parameter. Command plugins ([SE-0332](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0332-swiftpm-command-plugins.md)) are invoked explicitly through `swift package <verb>` and are not affected.
+This proposal does not change command plugins ([SE-0332](0332-swiftpm-command-plugins.md)).
 
 ## Motivation
 
-[SE-0303](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0303-swiftpm-extensible-build-tools.md) introduced build tool plugins, and [SE-0332](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0332-swiftpm-command-plugins.md) added command plugins. Plugins are widely used for linting (SwiftLint), formatting (SwiftFormat), code generation (SwiftGen, SwiftProtobuf), and documentation (DocC). However, the `plugins` parameter on target declarations does not support any form of conditional application.
+A build tool plugin ([SE-0303](0303-swiftpm-extensible-build-tools.md)) is Swift code. SwiftPM calls the plugin to plan the build, and the plugin returns commands. Each command runs a tool, such as a linter, a formatter, or a code generator. A build command runs during the build. A prebuild command runs before the build starts.
 
-This is an important gap because build tool plugins are part of the *build environment*, not the built product. A package may be portable across platforms while some of its plugins are only relevant, available, or desirable on certain build hosts. A plugin may also emit output that is only valid for certain target platforms. SwiftPM already lets package authors conditionalize target dependencies and build settings, but not plugin application.
+A target can make its build settings ([SE-0238](0238-package-manager-build-settings.md)) and its dependencies ([SE-0273](0273-swiftpm-conditional-target-dependencies.md), [SE-0450](0450-swiftpm-package-traits.md), [SE-0560](0560-swiftpm-build-configuration-conditional-target-dependencies.md)) conditional. A target cannot make its plugin usages conditional.
 
-This creates a few practical problems:
+This causes these problems:
 
-1. **Host-specific tooling cannot be expressed declaratively.** Build tool plugins run on the machine performing the build. A linter, formatter, code generator, or documentation tool may only be supported on a subset of host platforms, or may depend on host-specific toolchains and SDKs. Today there is no manifest-level way to say "apply this plugin only on macOS" or "only when building on a host that opts into linting".
-2. **Target-specific tooling cannot be expressed either.** A plugin may generate code that only compiles on certain target platforms — for example, a code generator that emits iOS-only bridging shims. Even on a capable host, the plugin shouldn't run when building the package's Linux-server product. [SE-0303](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0303-swiftpm-extensible-build-tools.md) explicitly anticipated this gap (Future Directions → *Contextual Information About the Target Platform*).
-3. **Development-only workflow tools are forced into every build.** Many plugins are valuable for maintainers but are not actually required to build the package's product. Linters are the clearest example: they enforce policy and improve developer ergonomics, but they do not change the package's runtime behavior. Without conditional plugin application, package authors must either run such tools everywhere or fall back to manifest workarounds.
-4. **Plugins can impose substantial build cost even when they are not always desired.** Build tool plugins participate in build planning and execution. In some cases they also have noticeable impact on incremental builds. This makes traits a natural fit for plugin application: package authors should be able to attach tools like linting or optional generation to the manifest while letting users opt in only when they want them.
-5. **There is no first-class manifest feature for this.** Package authors who need host-, target-, or trait-specific plugin application must fall back to manifest compilation conditionals and helper variables instead of expressing the condition inline where the plugin is declared.
+1. **A build tool can fail on some hosts.** SwiftLint ships a prebuilt binary. On Amazon Linux 2, the binary needs a newer glibc, and the build stops before compilation:
 
-Consider a package developed on macOS that uses SwiftLint as a build tool plugin:
+   ```
+   swiftlint: /lib64/libc.so.6: version `GLIBC_2.34' not found
+   error: failed: PrebuildCommand(...)
+   ```
 
-```swift
-.executableTarget(
-    name: "MyTool",
-    plugins: [
-        .plugin(name: "SwiftLintBuildToolPlugin", package: "SwiftLintPlugins"),
-    ]
-)
-```
+   The linter does not change the product. But the package has no condition that skips the linter on Linux hosts.
+2. **A generator can make code for only some target platforms.** For example, a Metal shader generator is useful only for Apple platforms.
+3. **Some tools are only for development.** A package author can want to run a linter only when the user enables a `Lint` trait, or only in debug builds.
 
-SwiftLint distributes a pre-built binary artifact bundle. That binary is compiled against a newer glibc than what ships on some Linux distributions (e.g., Amazon Linux 2). When building this package on such a system, the build fails immediately - not because of any issue with the package's own code, but because the plugin binary cannot execute:
-
-```
-swiftlint: /lib64/libc.so.6: version `GLIBC_2.34' not found
-error: failed: PrebuildCommand(...)
-```
-
-The build never reaches compilation. The plugin is a development tool that is only meaningful on the developer's workstation - it has no effect on the compiled output. Yet there is no way to express "apply this plugin only on macOS" in the package manifest.
-
-### Current workarounds
-
-The only workaround today is to use `#if` conditions in `Package.swift` to conditionally define the plugins array:
+A common workaround is `#if` in `Package.swift`:
 
 ```swift
 #if os(Linux)
@@ -61,161 +45,216 @@ let lintPlugins: [Target.PluginUsage] = [
 #endif
 ```
 
-This works, but it has several drawbacks:
-
-1. **Inconsistency with the rest of the manifest API.** Target dependencies support `.when(platforms:)` ([SE-0273](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0273-swiftpm-conditional-target-dependencies.md)) and `.when(traits:)` ([SE-0450](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0450-swiftpm-package-traits.md)). Plugin usage is the only target-level configuration that lacks conditional support.
-2. **Verbose and error-prone.** Every target that uses the plugin must reference the computed variable instead of declaring the plugin inline. For packages with many targets, this scatters the conditional logic away from where it is used.
-3. **Misleading under cross-compilation.** `Package.swift` is parsed once on the host, so `#if os(...)` checks are evaluated against the host platform and cannot express target-platform-specific gating.
-4. **Scales poorly.** If a package needs different plugins on different hosts or behind different traits, the `#if` blocks multiply.
-5. **Breaks the declarative model.** `Package.swift` is designed to be a declarative manifest. Manifest compilation conditionals are an escape hatch, not a first-class feature - they are evaluated when the manifest is compiled, not when SwiftPM plans the build.
-
-### Traits are a particularly good fit for plugins
-
-Traits are especially useful for plugin application because many plugins represent workflow policy rather than product semantics. A package may reasonably want to define a `Lint` trait and apply a linter plugin only when that trait is enabled, for example via `swift build --traits Lint`. The same applies to optional code generation or documentation workflows.
+This workaround has problems. SwiftPM compiles the manifest on the host, so `#if os(...)` cannot test the target platform. The workaround cannot test the build configuration or the traits. It also moves the plugin list away from the target.
 
 ## Proposed solution
 
-Extend `Target.PluginUsage` to accept an optional `condition` parameter using a new `PluginUsageCondition` type. The condition can independently constrain the host platform, the target platform, and the set of enabled traits:
+Add a `condition` parameter to `.plugin(name:package:)`:
 
 ```swift
-.executableTarget(
-    name: "MyTool",
+.target(
+    name: "App",
     plugins: [
+        // Run the linter only on macOS hosts, and only when the "Lint" trait is enabled.
         .plugin(
             name: "SwiftLintBuildToolPlugin",
             package: "SwiftLintPlugins",
-            condition: .when(hostPlatforms: [.macOS])
+            condition: .when(hostPlatforms: [.macOS], traits: ["Lint"])
+        ),
+        // Generate shaders only for Apple target platforms.
+        .plugin(
+            name: "MetalShaderGenerator",
+            package: "MetalShaderGenerator",
+            condition: .when(platforms: [.macOS, .iOS, .tvOS, .visionOS])
+        ),
+        // Generate test fixtures only in debug builds.
+        .plugin(
+            name: "FixtureGenerator",
+            condition: .when(configuration: .debug)
         ),
     ]
 )
 ```
 
-The host and target axes are expressed as separate parameters because plugins have a genuine two-sided story: a plugin runs on the host but produces output for the target. [SE-0387](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0387-cross-compilation-destinations.md) defines "host" as the machine where code is built and "target" as the machine where code runs. `hostPlatforms:` gates on the former (e.g., a plugin backed by a macOS-only binary artifact); `targetPlatforms:` gates on the latter (e.g., a Metal shader code generator whose output only compiles on Apple platforms):
+Each label is a filter. The new `hostPlatforms` filter tests the host. The host is the machine that runs the build. The target platform is the platform that runs the product ([SE-0387](0387-cross-compilation-destinations.md)). The `platforms`, `configuration`, and `traits` labels have the same meaning as for target dependencies. All specified filters must match.
 
-```swift
-.plugin(
-    name: "MetalShaderGenerator",
-    package: "MetalShaderGenerator",
-    condition: .when(targetPlatforms: [.macOS, .iOS, .tvOS, .visionOS])
-)
-```
+SwiftPM evaluates the filters at two different times:
 
-With [SE-0450](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0450-swiftpm-package-traits.md) trait support, plugins can also be conditioned on traits:
+| Filter | Tests | When SwiftPM evaluates it |
+|---|---|---|
+| `hostPlatforms` | The host platform | Before it calls the plugin |
+| `traits` | The enabled traits | Before it calls the plugin |
+| `platforms` | The target platform | For each build, on each build command |
+| `configuration` | The build configuration | For each build, on each build command |
 
-```swift
-.plugin(
-    name: "SwiftLintBuildToolPlugin",
-    package: "SwiftLintPlugins",
-    condition: .when(traits: ["Lint"])
-)
-```
-
-This would let users opt into linting via `swift build --traits Lint` without requiring the plugin to run on every build or on every platform.
-
-Filters compose additively: a condition is satisfied only when every specified filter matches. A filter that is not specified imposes no constraint on that axis. When the condition is not met, the plugin is not applied to the target. The plugin's package dependency is still resolved, consistent with [SE-0273](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0273-swiftpm-conditional-target-dependencies.md), but the plugin is not invoked and its prebuild/build commands are not added to the build graph.
+SwiftPM knows the host and the enabled traits when it loads the package. They are the same for all builds that use the package graph. But SwiftPM can build a target more than one time, for different target platforms and build configurations. Thus, SwiftPM applies the `platforms` and `configuration` filters to each build command, not to the plugin. When SwiftPM builds a target, it runs a build command only if the filters match the target platform and the configuration of that build.
 
 ## Detailed design
 
 ### New `PackageDescription` API
 
-The existing `PluginUsage` type gains a new factory function with a `condition` parameter:
-
 ```swift
 extension Target.PluginUsage {
     /// Creates a reference to a plugin with an optional condition.
     ///
-    /// When the condition is not met for the current build environment,
-    /// the plugin is not applied to the target.
-    ///
     /// - Parameters:
     ///   - name: The name of the plugin target.
     ///   - package: The name of the package that provides the plugin, or nil
-    ///     if the plugin is defined in the same package.
-    ///   - condition: The condition under which the plugin is applied.
-    @available(_PackageDescription, introduced: 6.x)
+    ///     if the plugin is in the same package.
+    ///   - condition: The condition for this plugin usage.
+    @available(_PackageDescription, introduced: 999.0)
     public static func plugin(
         name: String,
         package: String? = nil,
-        condition: PluginUsageCondition? = nil
+        condition: TargetDependencyCondition? = nil
     ) -> PluginUsage
 }
-```
 
-This proposal introduces a new `PluginUsageCondition` type. Following the precedent set by `BuildSettingCondition` ([SE-0238](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0238-package-manager-build-settings.md)), the condition exposes a single factory method with optional parameters so that additional filter axes can be added over time without combinatorial overload growth:
-
-```swift
-/// A condition that limits the application of a plugin to a target.
-public struct PluginUsageCondition: Sendable {
-    /// Creates a condition that limits when a plugin is applied.
+extension TargetDependencyCondition {
+    /// Creates a condition for a target dependency or a plugin usage.
     ///
-    /// All filters are independent. The condition is satisfied only if
-    /// every non-nil filter matches. A `nil` argument imposes no
-    /// constraint on that axis. At least one argument must be non-nil.
+    /// All specified filters must match. A nil value does not add a filter.
     ///
     /// - Parameters:
-    ///   - hostPlatforms: Platforms on which the plugin may run, matched
-    ///     against the host platform (the machine performing the build).
-    ///   - targetPlatforms: Platforms for which the plugin may produce
-    ///     output, matched against the target platform (the machine where
-    ///     the compiled product will run, per SE-0387).
-    ///   - traits: Traits that must be enabled for the plugin to apply.
+    ///   - platforms: The applicable target platforms.
+    ///   - hostPlatforms: The applicable host platforms.
+    ///   - configuration: The applicable build configuration.
+    ///   - traits: The applicable traits.
+    @available(_PackageDescription, introduced: 999.0)
     public static func when(
-        hostPlatforms: [Platform]? = nil,
-        targetPlatforms: [Platform]? = nil,
+        platforms: [Platform]? = nil,
+        hostPlatforms: [Platform],
+        configuration: BuildConfiguration? = nil,
         traits: Set<String>? = nil
-    ) -> PluginUsageCondition
+    ) -> TargetDependencyCondition?
 }
 ```
 
-### Build planning behavior
+The `hostPlatforms` parameter is required. Thus, this overload does not conflict with the `when(platforms:configuration:traits:)` overload from [SE-0560](0560-swiftpm-build-configuration-conditional-target-dependencies.md).
 
-When SwiftPM plans a build and encounters a plugin usage with a condition, it should do the following:
+### Host and trait filters
 
-1. **Condition evaluation.** `hostPlatforms` is matched against the host platform; `targetPlatforms` is matched against the target platform (or, when not cross-compiling, the host platform); `traits` is matched against the set of enabled traits for the build. The triple-to-`Platform` mapping follows the same rules as `TargetDependencyCondition`.
-2. **Plugin skipped.** If the condition is not met, the plugin is not invoked. No prebuild or build commands from that plugin are added to the build graph.
-3. **Dependency resolution unchanged.** The plugin's package dependency is still resolved and fetched, consistent with [SE-0273](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0273-swiftpm-conditional-target-dependencies.md). This avoids adding host-specific logic to dependency resolution.
-4. **Binary artifacts.** If the plugin uses a binary artifact that is unavailable for the current platform, and the condition excludes that platform, SwiftPM does not raise an error. Without this proposal, the unavailable binary can cause a build failure even though the plugin would not be used.
+If the host or the traits do not match, SwiftPM does not call the plugin. The target gets no commands and no files from this plugin usage.
+
+### Target platform and configuration filters
+
+SwiftPM can call the plugin when these filters do not match the current build. As of the writing of this proposal, a plugin does not get the target platform or the configuration of a build, so it cannot return different commands for different builds.
+
+For each build, SwiftPM tests the filters on the build commands from the plugin usage:
+
+* If the filters match, SwiftPM runs the build commands. It adds their outputs to the target.
+* If the filters do not match, SwiftPM does not run the build commands. It does not add their outputs to the target.
+
+### Prebuild commands
+
+A prebuild command runs before every build starts ([SE-0303](0303-swiftpm-extensible-build-tools.md)). SwiftPM uses the files that the command makes to plan the build. Some build systems make one plan for builds with different target platforms and configurations. These build systems run prebuild commands before they know the target platform and the configuration of a build. Thus, they cannot skip a prebuild command for only some builds. A large change to these build systems is necessary to support this.
+
+SwiftPM could run the prebuild command for all builds and add its outputs only when the filters match. But then a prebuild command runs when its filters do not match, and a build command does not. This difference is confusing, and it is difficult to change after packages use it.
+
+Thus, SwiftPM shows an error if a plugin usage has a `platforms` or `configuration` filter and the plugin returns a prebuild command. SwiftPM shows this error with all build systems, so that a package has the same behavior with each of them. The error has no effect on existing packages, because these filters are new. A future proposal can remove the error when the build systems support it.
+
+The `hostPlatforms` and `traits` filters do not have this problem, because SwiftPM tests them before it calls the plugin. For example, the SwiftLint plugin returns a prebuild command, and `.when(hostPlatforms: [.macOS])` on its usage is valid.
+
+### Host filters on target dependencies
+
+Plugin usages and target dependencies use the same `TargetDependencyCondition` type. Thus, `target`, `product`, and `byName` dependencies can also use `hostPlatforms`. If the host does not match, SwiftPM does not build or link the dependency through that edge.
+
+SwiftPM builds plugin targets, macro targets, and their dependencies for the host. For these dependencies, `hostPlatforms` and `platforms` test the same platform. On other targets, a host filter makes the product depend on the build machine. For example, a cross-compiled library links a dependency on a macOS host but not on a Linux host.
+
+### Package resolution
+
+The conditions in this proposal do not change package resolution. SwiftPM still resolves and fetches the packages of excluded plugin usages and dependencies. This is the same as [SE-0273](0273-swiftpm-conditional-target-dependencies.md).
 
 ## Security
 
-This proposal has no impact on security, safety, or privacy. It restricts when plugins are applied but does not change what plugins can do when they are applied.
+This proposal has no effect on security, safety, or privacy. It only removes plugin usages, their commands, and dependency edges from a build.
 
 ## Impact on existing packages
 
-This proposal is additive. Existing plugin usage declarations without a `condition` parameter continue to work as before. The new API is gated on a new tools version.
-
-Packages that currently use `#if os(...)` workarounds in their manifests can migrate to the new API for cleaner, more declarative manifests.
+This proposal adds new API. It does not change existing packages. A new tools version gates the new API.
 
 ## Alternatives considered
 
-### Reuse `TargetDependencyCondition` directly
+### A new `PluginUsageCondition` type
 
-Instead of introducing `PluginUsageCondition`, we could reuse `TargetDependencyCondition`. This would reduce API surface, but it conflates two different concepts: a dependency that is linked into the build product, and a plugin that runs during the build process. More concretely, `TargetDependencyCondition.when(platforms:)` is already shipped and matches against the target platform — for target dependencies, "which platform will the product run on?" is the natural question. Plugins need both host and target filters, and adding a `hostPlatforms:` parameter to the existing condition type would force every reader of a manifest to remember that bare `platforms:` happens to mean target on that type. Keeping the condition types separate contains the label meanings to where they are unambiguous.
+A separate type could have its own labels for the host and the target platform. But plugin usages and target dependencies are both build-time dependencies, and SwiftPM stores them together in the package graph. With one type, new filters apply to both. For example, the `configuration` filter from [SE-0560](0560-swiftpm-build-configuration-conditional-target-dependencies.md) applies to plugin usages with no additional API.
 
-Separate types also leave room for the APIs to evolve independently — for example, a future `configuration` condition might make sense for plugins (skip linting in release builds) but not for dependencies.
+### Only command conditions from the plugin
 
-### Conditional package-level dependencies
-
-An alternative approach would be to make the *package-level* dependency on the plugin package conditional, so it is not even fetched on unsupported platforms. This was considered but rejected because:
-
-1. It would require changes to dependency resolution, which is significantly more complex.
-2. [SE-0273](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0273-swiftpm-conditional-target-dependencies.md) explicitly chose not to affect dependency resolution for conditional target dependencies, and this proposal follows that precedent.
-3. Fetching a package that is not used has minimal cost compared to the build failure caused by invoking an incompatible plugin.
-
-### Do nothing - rely on `#if os(...)` in Package.swift
-
-This is the status quo. It works, but it is inconsistent with the rest of the manifest API, verbose, and misleading under cross-compilation because `Package.swift` is parsed on the host. As more packages adopt plugins and support more platforms, this workaround will become more common and less acceptable.
+A plugin author could put conditions on each command. But only the package that uses a plugin knows if it needs the plugin on a host, a target platform, a configuration, or with a trait. Also, a host filter must apply before SwiftPM calls the plugin. Command conditions are a good addition to this proposal. Refer to [Future directions](#future-directions).
 
 ## Future directions
 
-### Finer-grained platform filtering
+### Command conditions
 
-The current `Platform` enum cannot distinguish among Linux distributions, libc flavors, or architectures. `.when(hostPlatforms: [.macOS])` cleanly excludes all Linux hosts, which resolves the SwiftLint-on-Amazon-Linux-2 pattern above, but it cannot express "any Linux host with glibc ≥ 2.34." That requires `Platform` itself to become more expressive, which is the subject of [SE-0387](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0387-cross-compilation-destinations.md)'s Future Directions and of the Platform Steering Group's ongoing work under [SP-0001](https://github.com/swiftlang/swift-evolution/blob/main/policies/0001-platform-support-tiers.md). Because `PluginUsageCondition` consumes `Platform` directly, it will pick up any such granularity without an additional proposal.
+Recent pitches ([Extending Build Tool Plugins for Customizing Targets](https://forums.swift.org/t/pitch-extending-build-tool-plugins-for-customizing-targets/90061), [Swift Package Custom Targets with Build Tool Plugins](https://forums.swift.org/t/pitch-swift-package-custom-targets-with-build-tool-plugins/91543)) let a plugin put a condition on each command. With this change, one plugin can return a different command for each target platform. For example, a `ModelGeneratorPlugin` can return these commands:
 
-### Configuration conditionals for plugins
+```swift
+return [
+    .buildCommand(
+        displayName: "Generate Apple models",
+        executable: tool,
+        arguments: ["--flavor", "apple", "--output", appleOutput.path],
+        outputFiles: [appleOutput],
+        .when(platforms: [.macOS, .iOS])
+    ),
+    .buildCommand(
+        displayName: "Generate Linux models",
+        executable: tool,
+        arguments: ["--flavor", "linux", "--output", linuxOutput.path],
+        outputFiles: [linuxOutput],
+        .when(platforms: [.linux])
+    ),
+]
+```
 
-[SE-0273](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0273-swiftpm-conditional-target-dependencies.md) proposed but has not yet implemented configuration conditionals (`.when(configuration: .debug)`). If configuration conditionals are added to `TargetDependencyCondition`, they should also be added to `PluginUsageCondition`. A common use case would be applying a linter plugin only in debug builds.
+The target then always gets the files that it needs. The package does not need one plugin usage for each generator.
 
-### Target-platform awareness inside a running plugin
+Command conditions and the conditions in this proposal complement each other. The plugin author writes a command condition, because the author knows which command each platform needs. The package that uses the plugin writes a plugin usage condition, because the package knows where it needs the plugin.
 
-This proposal lets the manifest decide *whether* a plugin runs based on the target platform. A complementary direction — exposing host and target triples to `PluginContext` at runtime — would let a running plugin adapt its emitted commands based on the target. The two directions compose naturally and are independent.
+SwiftPM applies both conditions to each build command after it calls the plugin. A build command runs only if both conditions match. For example, a package uses `ModelGeneratorPlugin` only in debug builds for iOS and Linux:
+
+```swift
+.target(
+    name: "SharedModels",
+    plugins: [
+        .plugin(
+            name: "ModelGeneratorPlugin",
+            condition: .when(platforms: [.iOS, .linux], configuration: .debug)
+        ),
+    ]
+)
+```
+
+| Build | "Generate Apple models" | "Generate Linux models" |
+|---|---|---|
+| iOS, debug | Runs | Does not run: the command condition does not match |
+| macOS, debug | Does not run: the plugin usage condition does not match | Does not run: neither condition matches |
+| Linux, debug | Does not run: the command condition does not match | Runs |
+| Linux, release | Does not run: neither condition matches | Does not run: the plugin usage condition does not match |
+
+A host or trait filter on the plugin usage applies before SwiftPM calls the plugin. For example, with `.when(hostPlatforms: [.macOS])` on the plugin usage, no command from the plugin runs on a Linux host.
+
+The two features do not conflict if a filter has the same meaning in both. For example, `platforms` tests the target platform of the build, and `configuration` tests the build configuration.
+
+### Filters on prebuild commands
+
+This proposal reports an error if a plugin usage has a `platforms` or `configuration` filter and the plugin returns a prebuild command. The error exists because some build systems run prebuild commands one time, before they know the target platform and the configuration of a build.
+
+A future proposal can define how these filters apply to prebuild commands, and remove the error.
+
+### More precise platforms
+
+The current `Platform` enum cannot distinguish among Linux distributions, libc flavors, or architectures. `.when(hostPlatforms: [.macOS])` excludes all Linux hosts, which resolves the SwiftLint-on-Amazon-Linux-2 pattern above, but it cannot express "any Linux host with glibc ≥ 2.34." That requires `Platform` itself to become more expressive, which is the subject of [SE-0387](0387-cross-compilation-destinations.md)'s Future Directions and of the Platform Steering Group's ongoing work under [SP-0001](https://github.com/swiftlang/swift-evolution/blob/main/policies/0001-platform-support-tiers.md). Because `TargetDependencyCondition` consumes `Platform` directly, it will pick up any such granularity without an additional proposal.
+
+## Revision history
+
+These are the changes since the [first review](https://forums.swift.org/t/se-0542-package-manager-condition-plugins/88820):
+
+* The title is now "Package Manager Build Tool Plugin Usage Conditionals".
+* Plugin usages use `TargetDependencyCondition`. The separate `PluginUsageCondition` type is removed.
+* The `targetPlatforms` label is removed. The existing `platforms` label tests the target platform.
+* The `configuration` filter from [SE-0560](0560-swiftpm-build-configuration-conditional-target-dependencies.md) applies to plugin usages.
+* The proposal defines when SwiftPM tests each filter. A `platforms` or `configuration` filter does not prevent the call to the plugin. It prevents the build commands from the plugin.
+* SwiftPM shows an error if a plugin usage has a `platforms` or `configuration` filter and the plugin returns a prebuild command.
+* Target dependencies can also use `hostPlatforms`, because they use the same condition type.
