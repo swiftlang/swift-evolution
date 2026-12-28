@@ -4,7 +4,7 @@
 * Authors: [Kavon Farvardin](https://github.com/kavon)
 * Review Manager: [Ben Cohen](https://github.com/airspeedswift)
 * Status: **Implemented (Swift 6.4)**
-* Implementation: on `main` using `-enable-experimental-feature SuppressedAssociatedTypesWithDefaults`
+* Implementation: On main branch
 * Previous Proposals: [SE-0427: Noncopyable Generics](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0427-noncopyable-generics.md), [SE-0446: Nonescapable Types](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0446-non-escapable.md)
 * Review: ([pitch](https://forums.swift.org/t/pitch-suppressed-associated-types-with-defaults/83663)) ([review](https://forums.swift.org/t/se-0503-suppressed-default-conformances-on-associated-types-with-defaults/84070))
 
