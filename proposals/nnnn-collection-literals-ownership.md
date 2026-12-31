@@ -302,6 +302,35 @@ extension RawSpan: ExpressibleByBorrowingArrayLiteral {
 }
 ```
 
+#### `InlineArray`
+
+The `InlineArray` type already supports [array literal initialization](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0453-vector.md#literal-initialization) with specific logic. This proposal introduces a conformance to `ExpressibleByConsumingArrayLiteral` to implement that array literal initialization on top of the new protocols:
+
+```swift
+extension InlineArray: ExpressibleByConsumingArrayLiteral
+  where Element: ~Copyable {}
+
+extension InlineArray where Element: ~Copyable {
+  /// Creates an inline array from the elements of an array literal.
+  ///
+  /// - Precondition: `capacity` must be the number of elements in the array
+  ///   type, and `initializer` must call `append` exactly that many times.
+  ///
+  /// - Parameters:
+  ///   - capacity: The number of elements in the array literal.
+  ///   - initializer: A function that passes the elements of the array
+  ///     literal, in order, to the provided `append` function.
+  public init<E: Error>(
+    arrayLiteralCapacity capacity: Int,
+    initializingByAppendingWith initializer: @once (
+      _ append: (consuming Element) -> Void
+    ) throws(E) -> Void
+  ) throws(E)
+}
+```
+
+Note that the aforementioned array literal initialization is still used when there are asynchronous elements in the array literal, to maintain source compatibility.
+
 #### `Set` and `Dictionary`
 
 The `Set` and `Dictionary` types gain conformances to the consuming initialization form for their corresponding literal type. These conformances eliminate the need for constructing an intermediate array as part of initialization from a collection literal, which improves performance. There is no functionality change, however.
