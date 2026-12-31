@@ -28,10 +28,10 @@ These protocols were designed long before the introduction of non-copyable and n
 
 ## Proposed solution
 
-This proposal introduces a new set of collection-literal protocols that make it possible for non-copyable and non-escapable types to work with collection literals. For the two kinds of collection literals (array and dictionary), there are two new protocols (each):
+This proposal introduces a new set of collection-literal protocols that make it possible for non-copyable and non-escapable types to work with collection literals. There are two new kinds of protocols:
 
-* A *consuming* protocol where each of the elements in the array literal are provided one-by-one to initialize the collection. No temporary storage is created for the collection literal itself. The new protocols `ExpressibleByConsumingArrayLiteral` and `ExpressibleByConsumingDictionaryLiteral` provide this ability, and standard library types like `UniqueArray`, `InlineArray`, `SetAlgebra`, `Set`, and `Dictionary` will conform to them.
-* A *borrowing* protocol where the elements in the array literal are placed into contiguous, temporary storage and the collection is initialized with a span referencing those elements. The new protocols `ExpressibleByBorrowingArrayLiteral` and `ExpressibleByBorrowingDictionaryLiteral` provide this ability, and standard library types like `Span` and `RawSpan` conform to them.
+* A *consuming* protocol where each of the elements in the literal are provided one-by-one to initialize the collection. No temporary storage is created for the collection literal itself. The new protocols `ExpressibleByConsumingArrayLiteral` and `ExpressibleByConsumingDictionaryLiteral` provide this ability, and standard library types like `UniqueArray`, `Set`, and `Dictionary` will conform to them.
+* A *borrowing* protocol where the elements in the literal are placed into contiguous, temporary storage and the collection is initialized with a span referencing those elements. The new protocol `ExpressibleByBorrowingArrayLiteral` provides this ability, and the standard library types `Span` and `RawSpan` conform to it.
 
 Once the protocols have been introduced and adopted in the standard library, it becomes possible to use collection literals in new places:
 
