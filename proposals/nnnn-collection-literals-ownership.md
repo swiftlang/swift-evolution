@@ -6,7 +6,7 @@
 * Status: **Awaiting review**
 * Implementation: [swiftlang/swift#95908](https://github.com/swiftlang/swift/pull/95908)
 * Experimental Feature Flag: `CollectionLiteralsWithOwnership`
-* Review: ([pitch](https://forums.swift.org/...))
+* Review: ([pitch](https://forums.swift.org/t/pitch-generalizing-array-dictionary-literals-to-work-with-ownership/92117))
 
 ## Summary of changes
 
