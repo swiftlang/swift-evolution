@@ -4,7 +4,7 @@
 * Authors: [Doug Gregor](https://github.com/DougGregor)
 * Review Manager: TBD
 * Status: **Awaiting review**
-* Implementation: [swiftlang/swift#NNNNN](https://github.com/swiftlang/swift/pull/NNNNN)
+* Implementation: [swiftlang/swift#95908](https://github.com/swiftlang/swift/pull/95908)
 * Experimental Feature Flag: `CollectionLiteralsWithOwnership`
 * Review: ([pitch](https://forums.swift.org/...))
 
@@ -354,7 +354,24 @@ extension Dictionary: ExpressibleByConsumingDictionaryLiteral {
 
 #### `SIMD` and `SIMDMask`
 
-The `SIMD` protocol gains a default implementation of the initializer for `ExpressibleByConsumingArrayLiteral`, eliminating the 
+The `SIMD` protocol is reparented to also inherit from `ExpressibleByConsumingArrayLiteral` while retaining its `ExpressibleByArrayLiteral` conformance:
+
+```swift
+public protocol SIMD<Scalar>:
+  SIMDStorage,
+  Codable,
+  Hashable,
+  CustomStringConvertible,
+  ExpressibleByArrayLiteral,
+  ExpressibleByConsumingArrayLiteral
+{
+  /// The mask type resulting from pointwise comparisons of this vector type.
+  associatedtype MaskStorage: SIMD
+    where MaskStorage.Scalar: FixedWidthInteger & SignedInteger
+}
+```
+
+An efficient default implementation of the `init(arrayLiteralCapacity:initializingByAppendingWith:)` initializer is provided that avoids the intermediate array.
 
 ```swift
 extension SIMD where ArrayLiteralElement == Scalar {
@@ -368,7 +385,6 @@ extension SIMD where ArrayLiteralElement == Scalar {
   ///   - capacity: The number of elements in the array literal.
   ///   - initializer: A function that passes the elements of the array
   ///     literal, in order, to the provided `append` function.
-  @export(implementation)
   public init<E: Error>(
     arrayLiteralCapacity capacity: Int,
     initializingByAppendingWith initializer: @once (
@@ -378,23 +394,52 @@ extension SIMD where ArrayLiteralElement == Scalar {
 }
 ```
 
-Then, each of the `SIMDx` types (e.g., `SIMD2`, `SIMD3`, ...) gains a conformance to `ExpressibleByConsumingArrayLiteral`:
+The various SIMD types (e.g., `SIMDMask`, `SIMD2`, `SIMD3`, etc.) all implicitly gain conformances to `ExpressibleByConsumingArrayLiteral` so they are automatically opted in to the more-efficient implementation pattern.
+
+Most every SIMD type will have its `ArrayLiteralElement` type be the same as the `Scalar` type. In retrospect, this probably should have been a requirement of the SIMD protocol from the beginning. However, that requirement can't be added to the protocol now, because it could cause source incompatibities. Therefore, we add a second default implementation that doesn't require these types to be equal:
 
 ```swift
-extension SIMD2: ExpressibleByConsumingArrayLiteral { }
-extension SIMD3: ExpressibleByConsumingArrayLiteral { }
-// ...
+extension ExpressibleByConsumingArrayLiteral where Self: SIMD {
+  /// Creates a vector from the elements of an array literal by passing them
+  /// to `init(arrayLiteral:)`.
+  ///
+  /// This is the ExpressibleByConsumingArrayLiteral initializer of SIMD types
+  /// whose array literal elements aren't their scalars, and of types that
+  /// conformed to SIMD before it refined ExpressibleByConsumingArrayLiteral.
+  ///
+  /// - Parameters:
+  ///   - capacity: The number of elements in the array literal.
+  ///   - initializer: A function that passes the elements of the array
+  ///     literal, in order, to the provided `append` function.
+  public init<E: Error>(
+    arrayLiteralCapacity capacity: Int,
+    initializingByAppendingWith initializer: @once (
+      _ append: (consuming ArrayLiteralElement) -> Void
+    ) throws(E) -> Void
+  ) throws(E)
+}
 ```
 
-as does `SIMDMask`, using the default implementation from `SIMD`:
-
-```swift
-extension SIMDMask: ExpressibleByConsumingArrayLiteral { }
-```
+This default implementation is just a wrapper over `ExpressibleByArrayLiteral.init(arrayLiteral:)`, which offers no efficiency benefits. Because it is less specialized than the prior (more efficient) default implementation, it will only be used for SIMD types whose `Scalar` type doesn't match the `ArrayLiteralElement` type.
 
 #### `SetAlgebra`
 
-The `SetAlgebra` protocol inherits from `ExpressibleByArrayLiteral`, and provides a default implementation of `init(arrayLiteral:)`that inserts each of the elements from the array literal into the set. This proposal extents `SetAlgebra` with a default implementation of `init(arrayLiteralCapacity:initializingByAppendingWith:)` that eliminates the intermediate array:
+The `SetAlgebra` protocol inherits from `ExpressibleByArrayLiteral`, and provides a default implementation of `init(arrayLiteral:)`that inserts each of the elements from the array literal into the set. This proposal extents `SetAlgebra` by making it also conform to `ExpressibleByConsumingArrayLiteral`:
+
+```swift
+public protocol SetAlgebra<Element>:
+    Equatable,
+    ExpressibleByArrayLiteral,
+    ExpressibleByConsumingArrayLiteral
+{
+  /// A type for which the conforming type provides a containment test.
+  associatedtype Element
+
+  // ...
+}
+```
+
+As with the `SIMD` protocol, this proposal also adds a default implementation of `init(arrayLiteralCapacity:initializingByAppendingWith:)` that eliminates the intermediate array, but is only usable when the `Element` type is the same as `ArrayLiteralElement`:
 
 ```swift
 extension SetAlgebra where Element == ArrayLiteralElement {
@@ -415,11 +460,32 @@ extension SetAlgebra where Element == ArrayLiteralElement {
 }
 ```
 
-Any `SetAlgebra`-conforming types (such as option sets) can explicit conform to `ExpressibleByConsumingArrayLiteral` to make use of this better-performing default implementation. Each of the option sets in the standard library (such as `ObservationTracking.Options`) will be augmented with a conformance to this protocol.
+Also following `SIMD`, there is a less-specialized default implementation that forwards to `ExpressibleByArrayLiteral.init(arrayLiteral:)`:
 
-### Imported option sets
+```swift
+extension ExpressibleByConsumingArrayLiteral where Self: SetAlgebra {
+  /// Creates a new set from the elements of an array literal by passing them
+  /// to `init(arrayLiteral:)`.
+  ///
+  /// This is the ExpressibleByConsumingArrayLiteral initializer of SetAlgebra
+  /// types whose array literal elements aren't their elements, and of types
+  /// that conformed to SetAlgebra before it refined
+  /// ExpressibleByConsumingArrayLiteral.
+  ///
+  /// - Parameters:
+  ///   - capacity: The number of elements in the array literal.
+  ///   - initializer: A function that passes the elements of the array
+  ///     literal, in order, to the provided `append` function.
+  public init<E: Error>(
+    arrayLiteralCapacity capacity: Int,
+    initializingByAppendingWith initializer: @once (
+      _ append: (consuming ArrayLiteralElement) -> Void
+    ) throws(E) -> Void
+  ) throws(E)
+}
+```
 
-Imported option sets conform to the `OptionSet` protocol, which inherits from `SetAlgebra`. For each option set, Swift will synthesize a conformance to `ExpressibleByConsumingArrayLiteral` to take advantage of the higher-performance array initialization protocol.
+`SetAlgebra` is inherited by the `OptionSet` protocol, so all option sets implicitly get a conformance to `ExpressibleByConsumingArrayLiteral` and more efficient initialization from array literals.
 
 ## Source compatibility
 
@@ -433,6 +499,8 @@ f([1, 2, 3]) // error prior to this proposal, accepted by this proposal
 ```
 
 It is possible to construct cases where the call `f([1, 2, 3])` succeeded by invoking a different `f`, but that other `f` would be less-specific than the one that takes the `UniqueArray`.
+
+There is one other source compatibility concern, which involves `SIMD` and `SetAlgebra`-conforming types. If these types have implemented a custom `init(arrayLiteral:)` that has different semantics from the default, using array literals with them will change behavior once compiled with a new compiler, because default implementation for `ExpressibleByConsumingArrayLiteral` will be used instead.
 
 ## ABI compatibility
 
